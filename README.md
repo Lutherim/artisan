@@ -66,3 +66,4 @@ Local trade images live in `public/images`. Uploaded portfolio and job media are
 ## Deployment
 
 Deploy the repository to Vercel and add the same environment variables in the Vercel project settings. Set them for Preview and Production environments as appropriate. Keep `ENABLE_EMAILS=false` until the sending domain and email templates are verified.
+# artisan
