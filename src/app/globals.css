@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+@theme {
+    --color-linen: #faf8f5;
+    --color-olive: #4a5d4e;
+    --color-olive-dark: #38473b;
+    --color-sage: #e8efe8;
+    --color-ochre: #c88a3b;
+    --color-charcoal: #1f2421;
+}
+
+body {
+    background-color: var(--color-linen);
+    color: var(--color-charcoal);
+}
+
+
+/* SkillFinder motion system: subtle, quick and accessible. */
+@keyframes sf-fade-up {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes sf-modal-in {
+    from { opacity: 0; transform: translateY(14px) scale(.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes sf-spin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes sf-shimmer {
+    100% { transform: translateX(100%); }
+}
+
+.form-enter {
+    animation: sf-fade-up .38s ease-out both;
+}
+
+.form-enter > * {
+    animation: sf-fade-up .42s ease-out both;
+}
+
+.form-enter > *:nth-child(1) { animation-delay: 30ms; }
+.form-enter > *:nth-child(2) { animation-delay: 60ms; }
+.form-enter > *:nth-child(3) { animation-delay: 90ms; }
+.form-enter > *:nth-child(4) { animation-delay: 120ms; }
+.form-enter > *:nth-child(5) { animation-delay: 150ms; }
+.form-enter > *:nth-child(6) { animation-delay: 180ms; }
+.form-enter > *:nth-child(7) { animation-delay: 210ms; }
+.form-enter > *:nth-child(8) { animation-delay: 240ms; }
+
+.modal-enter {
+    animation: sf-modal-in .22s cubic-bezier(.2,.8,.2,1) both;
+}
+
+.loading-spinner {
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 9999px;
+    animation: sf-spin .7s linear infinite;
+}
+
+.skeleton-shimmer {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+}
+
+.skeleton-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent);
+    animation: sf-shimmer 1.35s infinite;
+}
+
+button, a, input, select, textarea {
+    -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+    outline: 3px solid rgba(74, 93, 78, .35);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+        transition-duration: .01ms !important;
+    }
+}

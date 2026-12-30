@@ -1,0 +1,512 @@
+"use server";
+
+import { adminAuth } from "@/lib/firebase-admin";
+import { db } from "@/db";
+import { jobs, users, artisanProfiles, reviews } from "@/db/schema";
+import { eq, and, or, desc, isNull, ilike, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { sendNotificationEmail } from "@/lib/email";
+
+interface DirectOfferInput {
+    idToken: string;
+    artisanId: string;
+    trade: string;
+    title: string;
+    description: string;
+    budget: number;
+    city: string;
+    suburb: string;
+    mediaUrl?: string | null;
+    mediaType?: "image" | "video" | null;
+}
+
+interface PublicJobInput {
+    idToken: string;
+    trade: string;
+    title: string;
+    description: string;
+    budget: number;
+    city: string;
+    suburb: string;
+    mediaUrl?: string | null;
+    mediaType?: "image" | "video" | null;
+}
+
+type JobId = typeof jobs.$inferSelect.id;
+
+const ALLOWED_TRADES = new Set([
+    "Plumber",
+    "Electrician",
+    "Builder",
+    "Carpenter",
+    "Roofer",
+    "Tiler",
+    "Painter",
+    "Cabinet Installer",
+    "Paver",
+    "General Handyman",
+]);
+
+function validateMediaUrl(mediaUrl?: string | null) {
+    if (!mediaUrl) return;
+    let parsed: URL;
+    try {
+        parsed = new URL(mediaUrl);
+    } catch {
+        throw new Error("The uploaded media URL is invalid.");
+    }
+    if (parsed.protocol !== "https:" || parsed.hostname !== "res.cloudinary.com") {
+        throw new Error("Job media must come from the approved upload service.");
+    }
+}
+
+export async function getUserRole(idToken: string) {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+
+    const [artisan, userRecord] = await Promise.all([
+        db
+            .select({ userId: artisanProfiles.userId })
+            .from(artisanProfiles)
+            .where(eq(artisanProfiles.userId, decoded.uid))
+            .limit(1),
+        db
+            .select({ name: users.name, city: users.city })
+            .from(users)
+            .where(eq(users.id, decoded.uid))
+            .limit(1),
+    ]);
+
+    return {
+        isArtisan: artisan.length > 0,
+        name: userRecord[0]?.name || null,
+        city: userRecord[0]?.city || null,
+    };
+}
+
+export async function sendDirectOffer(input: DirectOfferInput) {
+    const decoded = await adminAuth.verifyIdToken(input.idToken);
+    const customerId = decoded.uid;
+
+    if (customerId === input.artisanId) {
+        throw new Error("You cannot send a job offer to yourself.");
+    }
+    if (!input.title.trim() || input.title.trim().length > 120) {
+        throw new Error("Enter a job title between 1 and 120 characters.");
+    }
+    if (!input.description.trim() && !input.mediaUrl) {
+        throw new Error("Please write a description or upload a photo/video.");
+    }
+    if (input.description.trim().length > 5000) {
+        throw new Error("Please keep the job description under 5,000 characters.");
+    }
+    if (!input.city.trim() || !input.suburb.trim()) {
+        throw new Error("Please provide the job city and suburb.");
+    }
+    if (!ALLOWED_TRADES.has(input.trade)) {
+        throw new Error("Please choose a valid service category.");
+    }
+    if (!Number.isFinite(input.budget) || input.budget < 0 || input.budget > 100_000_000) {
+        throw new Error("Please enter a valid budget amount.");
+    }
+    validateMediaUrl(input.mediaUrl);
+
+    const [customer, artisanProfile] = await Promise.all([
+        db.select({ role: users.role }).from(users).where(eq(users.id, customerId)).limit(1),
+        db
+            .select({ userId: artisanProfiles.userId, trade: artisanProfiles.trade })
+            .from(artisanProfiles)
+            .where(eq(artisanProfiles.userId, input.artisanId))
+            .limit(1),
+    ]);
+
+    if (!customer[0] || customer[0].role !== "customer") {
+        throw new Error("Only customer accounts can send direct job offers.");
+    }
+    if (!artisanProfile[0]) {
+        throw new Error("This artisan profile is no longer available.");
+    }
+
+    await db.insert(jobs).values({
+        customerId,
+        assignedArtisanId: input.artisanId,
+        trade: artisanProfile[0].trade,
+        title: input.title.trim(),
+        description: input.description.trim() || "See attached photo/video.",
+        budget: Math.floor(input.budget),
+        city: input.city.trim(),
+        suburb: input.suburb.trim(),
+        mediaUrl: input.mediaUrl || null,
+        mediaType: input.mediaType || null,
+        status: "pending",
+    });
+
+    const artisan = await db
+        .select({ email: users.email, name: users.name })
+        .from(users)
+        .where(eq(users.id, input.artisanId))
+        .limit(1);
+
+    if (artisan[0]?.email) {
+        await sendNotificationEmail({
+            to: artisan[0].email,
+            subject: `New Direct Offer: ${input.title.trim()}`,
+            heading: `Hi ${artisan[0].name}, you have a new job offer!`,
+            body: `A customer in ${input.suburb}, ${input.city} sent you a direct offer for "${input.title.trim()}" (Budget: R${input.budget}). Open My Jobs to accept or decline.`,
+            ctaLabel: "View Offer in My Jobs",
+        });
+    }
+
+    return { success: true };
+}
+
+export async function createPublicJob(input: PublicJobInput) {
+    const decoded = await adminAuth.verifyIdToken(input.idToken);
+    const customerId = decoded.uid;
+    if (!ALLOWED_TRADES.has(input.trade)) {
+        throw new Error("Please choose a valid service category.");
+    }
+
+    if (!input.title.trim() || input.title.trim().length > 120) {
+        throw new Error("Enter a job title between 1 and 120 characters.");
+    }
+    if (!input.description.trim() && !input.mediaUrl) {
+        throw new Error("Please write a description or upload a photo/video.");
+    }
+    if (input.description.trim().length > 5000) {
+        throw new Error("Please keep the job description under 5,000 characters.");
+    }
+    if (!input.city.trim() || !input.suburb.trim()) {
+        throw new Error("Please provide the job city and suburb.");
+    }
+    if (!Number.isFinite(input.budget) || input.budget < 0 || input.budget > 100_000_000) {
+        throw new Error("Please enter a valid budget amount.");
+    }
+    validateMediaUrl(input.mediaUrl);
+
+    const customer = await db
+        .select({ role: users.role })
+        .from(users)
+        .where(eq(users.id, customerId))
+        .limit(1);
+
+    if (!customer[0] || customer[0].role !== "customer") {
+        throw new Error("Only customer accounts can post public jobs.");
+    }
+
+    await db.insert(jobs).values({
+        customerId,
+        assignedArtisanId: null,
+        trade: input.trade,
+        title: input.title.trim(),
+        description: input.description.trim() || "See attached photo/video.",
+        budget: input.budget > 0 ? Math.floor(input.budget) : null,
+        city: input.city.trim(),
+        suburb: input.suburb.trim(),
+        mediaUrl: input.mediaUrl || null,
+        mediaType: input.mediaType || null,
+        status: "open",
+    });
+
+    return { success: true };
+}
+
+export async function getDashboardOffers(idToken: string) {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const uid = decoded.uid;
+
+    const customerUser = alias(users, "customer_user");
+    const artisanUser = alias(users, "artisan_user");
+
+    const artisanCheck = await db
+        .select({
+            trade: artisanProfiles.trade,
+            city: artisanProfiles.city,
+        })
+        .from(artisanProfiles)
+        .where(eq(artisanProfiles.userId, uid))
+        .limit(1);
+
+    const isArtisan = artisanCheck.length > 0;
+    const artisanCity = artisanCheck[0]?.city || null;
+
+    const myJobs = await db
+        .select({
+            id: jobs.id,
+            title: jobs.title,
+            description: jobs.description,
+            trade: jobs.trade,
+            budget: jobs.budget,
+            city: jobs.city,
+            suburb: jobs.suburb,
+            status: jobs.status,
+            mediaUrl: jobs.mediaUrl,
+            mediaType: jobs.mediaType,
+            customerId: jobs.customerId,
+            assignedArtisanId: jobs.assignedArtisanId,
+            customerName: customerUser.name,
+            customerEmail: customerUser.email,
+            customerPhone: customerUser.phone,
+            artisanName: artisanUser.name,
+            artisanPhone: artisanUser.phone,
+            reviewRating: reviews.rating,
+        })
+        .from(jobs)
+        .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
+        .leftJoin(artisanUser, eq(jobs.assignedArtisanId, artisanUser.id))
+        .leftJoin(reviews, eq(reviews.jobId, jobs.id))
+        .where(
+            isArtisan && artisanCity
+                ? or(
+                      and(
+                          eq(jobs.assignedArtisanId, uid),
+                          ilike(jobs.city, artisanCity),
+                      ),
+                      eq(jobs.customerId, uid),
+                  )
+                : or(eq(jobs.assignedArtisanId, uid), eq(jobs.customerId, uid)),
+        )
+        .orderBy(desc(jobs.id));
+
+    let openJobs: typeof myJobs = [];
+    if (isArtisan && artisanCity) {
+        openJobs = await db
+            .select({
+                id: jobs.id,
+                title: jobs.title,
+                description: jobs.description,
+                trade: jobs.trade,
+                budget: jobs.budget,
+                city: jobs.city,
+                suburb: jobs.suburb,
+                status: jobs.status,
+                mediaUrl: jobs.mediaUrl,
+                mediaType: jobs.mediaType,
+                customerId: jobs.customerId,
+                assignedArtisanId: jobs.assignedArtisanId,
+                customerName: customerUser.name,
+                customerEmail: customerUser.email,
+                customerPhone: customerUser.phone,
+                artisanName: artisanUser.name,
+                artisanPhone: artisanUser.phone,
+                reviewRating: reviews.rating,
+            })
+            .from(jobs)
+            .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
+            .leftJoin(artisanUser, eq(jobs.assignedArtisanId, artisanUser.id))
+            .leftJoin(reviews, eq(reviews.jobId, jobs.id))
+            .where(
+                and(
+                    eq(jobs.status, "open"),
+                    isNull(jobs.assignedArtisanId),
+                    ilike(jobs.city, artisanCity),
+                ),
+            )
+            .orderBy(desc(jobs.id));
+    }
+
+    return {
+        uid,
+        isArtisan,
+        artisanTrade: artisanCheck[0]?.trade || null,
+        artisanCity,
+        jobs: myJobs,
+        openJobs,
+    };
+}
+
+export async function updateOfferStatus(
+    idToken: string,
+    jobId: JobId,
+    newStatus: "accepted" | "declined",
+) {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const uid = decoded.uid;
+
+    if (newStatus !== "accepted" && newStatus !== "declined") {
+        throw new Error("Invalid job status.");
+    }
+
+    const updated = await db
+        .update(jobs)
+        .set({ status: newStatus })
+        .where(
+            and(
+                eq(jobs.id, jobId),
+                eq(jobs.assignedArtisanId, uid),
+                eq(jobs.status, "pending"),
+            ),
+        )
+        .returning({ title: jobs.title, customerId: jobs.customerId });
+
+    if (!updated[0]) {
+        throw new Error("This offer is no longer pending or you do not have permission to update it.");
+    }
+
+    if (newStatus === "accepted" && updated[0]) {
+        const customer = await db
+            .select({ email: users.email, name: users.name })
+            .from(users)
+            .where(eq(users.id, updated[0].customerId))
+            .limit(1);
+
+        if (customer[0]?.email) {
+            await sendNotificationEmail({
+                to: customer[0].email,
+                subject: `Offer Accepted: ${updated[0].title}`,
+                heading: `Good news, ${customer[0].name}!`,
+                body: `Your job "${updated[0].title}" has been accepted. Open My Requests to message your artisan directly on WhatsApp.`,
+                ctaLabel: "Open My Requests",
+            });
+        }
+    }
+
+    return { success: true, status: newStatus };
+}
+
+export async function claimOpenJob(idToken: string, jobId: JobId) {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const uid = decoded.uid;
+
+    const artisan = await db
+        .select({ userId: artisanProfiles.userId })
+        .from(artisanProfiles)
+        .where(eq(artisanProfiles.userId, uid))
+        .limit(1);
+
+    if (artisan.length === 0) {
+        throw new Error("Only registered artisans can accept open jobs.");
+    }
+
+    const updated = await db
+        .update(jobs)
+        .set({
+            assignedArtisanId: uid,
+            status: "accepted",
+        })
+        .where(
+            and(
+                eq(jobs.id, jobId),
+                eq(jobs.status, "open"),
+                isNull(jobs.assignedArtisanId),
+            ),
+        )
+        .returning({ title: jobs.title, customerId: jobs.customerId });
+
+    if (updated.length === 0) {
+        throw new Error(
+            "This job has already been accepted by another artisan.",
+        );
+    }
+
+    const customer = await db
+        .select({ email: users.email, name: users.name })
+        .from(users)
+        .where(eq(users.id, updated[0].customerId))
+        .limit(1);
+
+    if (customer[0]?.email) {
+        await sendNotificationEmail({
+            to: customer[0].email,
+            subject: `Artisan Found: ${updated[0].title}`,
+            heading: `An artisan accepted your job!`,
+            body: `A local artisan accepted "${updated[0].title}". Open My Requests to chat with them on WhatsApp.`,
+            ctaLabel: "Open My Requests",
+        });
+    }
+
+    return { success: true };
+}
+
+export async function markJobCompleted(idToken: string, jobId: JobId) {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const uid = decoded.uid;
+
+    const updated = await db
+        .update(jobs)
+        .set({ status: "completed" })
+        .where(
+            and(
+                eq(jobs.id, jobId),
+                eq(jobs.assignedArtisanId, uid),
+                eq(jobs.status, "accepted"),
+            ),
+        )
+        .returning({
+            id: jobs.id,
+            title: jobs.title,
+            customerId: jobs.customerId,
+        });
+
+    if (updated.length === 0) {
+        throw new Error("Only an accepted job can be marked as completed.");
+    }
+
+    // Increment artisan's completed job count
+    await db
+        .update(artisanProfiles)
+        .set({
+            completedJobs: sql`${artisanProfiles.completedJobs} + 1`,
+            updatedAt: new Date(),
+        })
+        .where(eq(artisanProfiles.userId, uid));
+
+    return { success: true };
+}
+
+export async function submitJobReview(
+    idToken: string,
+    jobId: JobId,
+    rating: number,
+    comment?: string,
+) {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const customerId = decoded.uid;
+
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        throw new Error("Rating must be a whole number between 1 and 5 stars.");
+    }
+    if ((comment || "").trim().length > 2000) {
+        throw new Error("Please keep your review under 2,000 characters.");
+    }
+
+    const jobRows = await db
+        .select({
+            id: jobs.id,
+            status: jobs.status,
+            customerId: jobs.customerId,
+            assignedArtisanId: jobs.assignedArtisanId,
+        })
+        .from(jobs)
+        .where(and(eq(jobs.id, jobId), eq(jobs.customerId, customerId)))
+        .limit(1);
+
+    const job = jobRows[0];
+    if (!job || job.status !== "completed" || !job.assignedArtisanId) {
+        throw new Error("You can only rate a completed job.");
+    }
+
+    await db.insert(reviews).values({
+        jobId: job.id,
+        artisanId: job.assignedArtisanId,
+        customerId,
+        rating,
+        comment: comment?.trim() || null,
+    });
+
+    // Recalculate artisan's average rating
+    const avgResult = await db
+        .select({
+            avg: sql<number>`ROUND(AVG(${reviews.rating})::numeric, 1)::float`,
+        })
+        .from(reviews)
+        .where(eq(reviews.artisanId, job.assignedArtisanId));
+
+    const newAvg = avgResult[0]?.avg ?? rating;
+
+    await db
+        .update(artisanProfiles)
+        .set({ avgRating: newAvg, updatedAt: new Date() })
+        .where(eq(artisanProfiles.userId, job.assignedArtisanId));
+
+    return { success: true, avgRating: newAvg };
+}
