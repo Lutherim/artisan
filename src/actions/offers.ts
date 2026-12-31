@@ -3,7 +3,7 @@
 import { adminAuth } from "@/lib/firebase-admin";
 import { db } from "@/db";
 import { jobs, users, artisanProfiles, reviews } from "@/db/schema";
-import { eq, and, or, desc, isNull, ilike, sql } from "drizzle-orm";
+import { eq, and, or, desc, isNull, ilike, avg, count } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { sendNotificationEmail } from "@/lib/email";
 
@@ -55,9 +55,55 @@ function validateMediaUrl(mediaUrl?: string | null) {
     } catch {
         throw new Error("The uploaded media URL is invalid.");
     }
-    if (parsed.protocol !== "https:" || parsed.hostname !== "res.cloudinary.com") {
-        throw new Error("Job media must come from the approved upload service.");
+    if (
+        parsed.protocol !== "https:" ||
+        parsed.hostname !== "res.cloudinary.com"
+    ) {
+        throw new Error(
+            "Job media must come from the approved upload service.",
+        );
     }
+}
+
+async function recalculateArtisanStats(artisanId: string) {
+    const [ratingRows, completedRows] = await Promise.all([
+        db
+            .select({
+                average: avg(reviews.rating),
+                totalReviews: count(reviews.id),
+            })
+            .from(reviews)
+            .where(eq(reviews.artisanId, artisanId)),
+        db
+            .select({
+                totalCompleted: count(jobs.id),
+            })
+            .from(jobs)
+            .where(
+                and(
+                    eq(jobs.assignedArtisanId, artisanId),
+                    eq(jobs.status, "completed"),
+                ),
+            ),
+    ]);
+
+    const parsedAvg = Number(ratingRows[0]?.average ?? 0);
+    const avgRating = Number.isFinite(parsedAvg)
+        ? Math.round(parsedAvg * 10) / 10
+        : 0;
+    const totalReviews = Number(ratingRows[0]?.totalReviews ?? 0);
+    const completedJobs = Number(completedRows[0]?.totalCompleted ?? 0);
+
+    await db
+        .update(artisanProfiles)
+        .set({
+            avgRating,
+            completedJobs,
+            updatedAt: new Date(),
+        })
+        .where(eq(artisanProfiles.userId, artisanId));
+
+    return { avgRating, totalReviews, completedJobs };
 }
 
 export async function getUserRole(idToken: string) {
@@ -97,7 +143,9 @@ export async function sendDirectOffer(input: DirectOfferInput) {
         throw new Error("Please write a description or upload a photo/video.");
     }
     if (input.description.trim().length > 5000) {
-        throw new Error("Please keep the job description under 5,000 characters.");
+        throw new Error(
+            "Please keep the job description under 5,000 characters.",
+        );
     }
     if (!input.city.trim() || !input.suburb.trim()) {
         throw new Error("Please provide the job city and suburb.");
@@ -105,15 +153,26 @@ export async function sendDirectOffer(input: DirectOfferInput) {
     if (!ALLOWED_TRADES.has(input.trade)) {
         throw new Error("Please choose a valid service category.");
     }
-    if (!Number.isFinite(input.budget) || input.budget < 0 || input.budget > 100_000_000) {
+    if (
+        !Number.isFinite(input.budget) ||
+        input.budget < 0 ||
+        input.budget > 100_000_000
+    ) {
         throw new Error("Please enter a valid budget amount.");
     }
     validateMediaUrl(input.mediaUrl);
 
     const [customer, artisanProfile] = await Promise.all([
-        db.select({ role: users.role }).from(users).where(eq(users.id, customerId)).limit(1),
         db
-            .select({ userId: artisanProfiles.userId, trade: artisanProfiles.trade })
+            .select({ role: users.role })
+            .from(users)
+            .where(eq(users.id, customerId))
+            .limit(1),
+        db
+            .select({
+                userId: artisanProfiles.userId,
+                trade: artisanProfiles.trade,
+            })
             .from(artisanProfiles)
             .where(eq(artisanProfiles.userId, input.artisanId))
             .limit(1),
@@ -162,10 +221,10 @@ export async function sendDirectOffer(input: DirectOfferInput) {
 export async function createPublicJob(input: PublicJobInput) {
     const decoded = await adminAuth.verifyIdToken(input.idToken);
     const customerId = decoded.uid;
+
     if (!ALLOWED_TRADES.has(input.trade)) {
         throw new Error("Please choose a valid service category.");
     }
-
     if (!input.title.trim() || input.title.trim().length > 120) {
         throw new Error("Enter a job title between 1 and 120 characters.");
     }
@@ -173,12 +232,18 @@ export async function createPublicJob(input: PublicJobInput) {
         throw new Error("Please write a description or upload a photo/video.");
     }
     if (input.description.trim().length > 5000) {
-        throw new Error("Please keep the job description under 5,000 characters.");
+        throw new Error(
+            "Please keep the job description under 5,000 characters.",
+        );
     }
     if (!input.city.trim() || !input.suburb.trim()) {
         throw new Error("Please provide the job city and suburb.");
     }
-    if (!Number.isFinite(input.budget) || input.budget < 0 || input.budget > 100_000_000) {
+    if (
+        !Number.isFinite(input.budget) ||
+        input.budget < 0 ||
+        input.budget > 100_000_000
+    ) {
         throw new Error("Please enter a valid budget amount.");
     }
     validateMediaUrl(input.mediaUrl);
@@ -221,6 +286,8 @@ export async function getDashboardOffers(idToken: string) {
         .select({
             trade: artisanProfiles.trade,
             city: artisanProfiles.city,
+            avgRating: artisanProfiles.avgRating,
+            completedJobs: artisanProfiles.completedJobs,
         })
         .from(artisanProfiles)
         .where(eq(artisanProfiles.userId, uid))
@@ -228,6 +295,15 @@ export async function getDashboardOffers(idToken: string) {
 
     const isArtisan = artisanCheck.length > 0;
     const artisanCity = artisanCheck[0]?.city || null;
+
+    let totalReviews = 0;
+    if (isArtisan) {
+        const [reviewCountRow] = await db
+            .select({ total: count(reviews.id) })
+            .from(reviews)
+            .where(eq(reviews.artisanId, uid));
+        totalReviews = Number(reviewCountRow?.total ?? 0);
+    }
 
     const myJobs = await db
         .select({
@@ -309,6 +385,11 @@ export async function getDashboardOffers(idToken: string) {
         isArtisan,
         artisanTrade: artisanCheck[0]?.trade || null,
         artisanCity,
+        artisanStats: {
+            avgRating: artisanCheck[0]?.avgRating ?? 0,
+            completedJobs: artisanCheck[0]?.completedJobs ?? 0,
+            totalReviews,
+        },
         jobs: myJobs,
         openJobs,
     };
@@ -339,10 +420,12 @@ export async function updateOfferStatus(
         .returning({ title: jobs.title, customerId: jobs.customerId });
 
     if (!updated[0]) {
-        throw new Error("This offer is no longer pending or you do not have permission to update it.");
+        throw new Error(
+            "This offer is no longer pending or you do not have permission to update it.",
+        );
     }
 
-    if (newStatus === "accepted" && updated[0]) {
+    if (newStatus === "accepted") {
         const customer = await db
             .select({ email: users.email, name: users.name })
             .from(users)
@@ -408,7 +491,7 @@ export async function claimOpenJob(idToken: string, jobId: JobId) {
         await sendNotificationEmail({
             to: customer[0].email,
             subject: `Artisan Found: ${updated[0].title}`,
-            heading: `An artisan accepted your job!`,
+            heading: "An artisan accepted your job!",
             body: `A local artisan accepted "${updated[0].title}". Open My Requests to chat with them on WhatsApp.`,
             ctaLabel: "Open My Requests",
         });
@@ -417,13 +500,16 @@ export async function claimOpenJob(idToken: string, jobId: JobId) {
     return { success: true };
 }
 
-export async function markJobCompleted(idToken: string, jobId: JobId) {
+/**
+ * Step 1 of completion: Artisan marks work done -> awaits customer verification.
+ */
+export async function requestJobCompletion(idToken: string, jobId: JobId) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
 
     const updated = await db
         .update(jobs)
-        .set({ status: "completed" })
+        .set({ status: "awaiting_confirmation" })
         .where(
             and(
                 eq(jobs.id, jobId),
@@ -431,28 +517,122 @@ export async function markJobCompleted(idToken: string, jobId: JobId) {
                 eq(jobs.status, "accepted"),
             ),
         )
-        .returning({
-            id: jobs.id,
-            title: jobs.title,
-            customerId: jobs.customerId,
-        });
+        .returning({ title: jobs.title, customerId: jobs.customerId });
 
     if (updated.length === 0) {
-        throw new Error("Only an accepted job can be marked as completed.");
+        throw new Error("Only an accepted job can be marked as work done.");
     }
 
-    // Increment artisan's completed job count
-    await db
-        .update(artisanProfiles)
-        .set({
-            completedJobs: sql`${artisanProfiles.completedJobs} + 1`,
-            updatedAt: new Date(),
-        })
-        .where(eq(artisanProfiles.userId, uid));
+    const customer = await db
+        .select({ email: users.email, name: users.name })
+        .from(users)
+        .where(eq(users.id, updated[0].customerId))
+        .limit(1);
 
-    return { success: true };
+    if (customer[0]?.email) {
+        await sendNotificationEmail({
+            to: customer[0].email,
+            subject: `Confirm Completed Work: ${updated[0].title}`,
+            heading: `Hi ${customer[0].name}, please confirm your job`,
+            body: `Your artisan marked "${updated[0].title}" as finished. Open My Requests to confirm the work is done and leave a rating.`,
+            ctaLabel: "Confirm & Rate Job",
+        });
+    }
+
+    return { success: true, status: "awaiting_confirmation" as const };
 }
 
+/**
+ * Step 2 of completion: Customer confirms the job is really done & optionally rates 1-5.
+ * Recalculates the artisan's true average across ALL customer reviews.
+ */
+export async function confirmJobCompletionAndRate(input: {
+    idToken: string;
+    jobId: JobId;
+    rating?: number | null;
+    comment?: string;
+}) {
+    const decoded = await adminAuth.verifyIdToken(input.idToken);
+    const customerId = decoded.uid;
+
+    if ((input.comment || "").trim().length > 2000) {
+        throw new Error("Please keep your review under 2,000 characters.");
+    }
+
+    const [job] = await db
+        .select()
+        .from(jobs)
+        .where(and(eq(jobs.id, input.jobId), eq(jobs.customerId, customerId)))
+        .limit(1);
+
+    if (!job) {
+        throw new Error("Job not found.");
+    }
+    if (job.status !== "accepted" && job.status !== "awaiting_confirmation") {
+        throw new Error("This job cannot be confirmed in its current state.");
+    }
+    if (!job.assignedArtisanId) {
+        throw new Error("No artisan is assigned to this job.");
+    }
+
+    await db
+        .update(jobs)
+        .set({ status: "completed" })
+        .where(eq(jobs.id, input.jobId));
+
+    const validRating =
+        typeof input.rating === "number" &&
+        Number.isInteger(input.rating) &&
+        input.rating >= 1 &&
+        input.rating <= 5
+            ? input.rating
+            : null;
+
+    if (validRating !== null) {
+        const existing = await db
+            .select({ id: reviews.id })
+            .from(reviews)
+            .where(eq(reviews.jobId, job.id))
+            .limit(1);
+
+        if (existing.length === 0) {
+            await db.insert(reviews).values({
+                jobId: job.id,
+                artisanId: job.assignedArtisanId,
+                customerId,
+                rating: validRating,
+                comment: input.comment?.trim() || null,
+            });
+        }
+    }
+
+    const stats = await recalculateArtisanStats(job.assignedArtisanId);
+
+    const artisan = await db
+        .select({ email: users.email, name: users.name })
+        .from(users)
+        .where(eq(users.id, job.assignedArtisanId))
+        .limit(1);
+
+    if (artisan[0]?.email) {
+        await sendNotificationEmail({
+            to: artisan[0].email,
+            subject: `Job Confirmed Completed: ${job.title}`,
+            heading: `Nice work, ${artisan[0].name}!`,
+            body:
+                validRating !== null
+                    ? `Your customer confirmed "${job.title}" is completed and gave you ${validRating}/5 stars. Your new average rating is ${stats.avgRating}/5.`
+                    : `Your customer confirmed "${job.title}" is completed. Your verified completed job count is now ${stats.completedJobs}.`,
+            ctaLabel: "View Your Rating",
+        });
+    }
+
+    return { success: true, status: "completed" as const, stats };
+}
+
+/**
+ * Allows a customer to rate a completed job later if they skipped rating on confirmation.
+ */
 export async function submitJobReview(
     idToken: string,
     jobId: JobId,
@@ -469,7 +649,7 @@ export async function submitJobReview(
         throw new Error("Please keep your review under 2,000 characters.");
     }
 
-    const jobRows = await db
+    const [job] = await db
         .select({
             id: jobs.id,
             status: jobs.status,
@@ -480,9 +660,18 @@ export async function submitJobReview(
         .where(and(eq(jobs.id, jobId), eq(jobs.customerId, customerId)))
         .limit(1);
 
-    const job = jobRows[0];
     if (!job || job.status !== "completed" || !job.assignedArtisanId) {
         throw new Error("You can only rate a completed job.");
+    }
+
+    const existing = await db
+        .select({ id: reviews.id })
+        .from(reviews)
+        .where(eq(reviews.jobId, job.id))
+        .limit(1);
+
+    if (existing.length > 0) {
+        throw new Error("You have already rated this job.");
     }
 
     await db.insert(reviews).values({
@@ -493,20 +682,66 @@ export async function submitJobReview(
         comment: comment?.trim() || null,
     });
 
-    // Recalculate artisan's average rating
-    const avgResult = await db
-        .select({
-            avg: sql<number>`ROUND(AVG(${reviews.rating})::numeric, 1)::float`,
-        })
-        .from(reviews)
-        .where(eq(reviews.artisanId, job.assignedArtisanId));
+    const stats = await recalculateArtisanStats(job.assignedArtisanId);
+    return { success: true, avgRating: stats.avgRating };
+}
 
-    const newAvg = avgResult[0]?.avg ?? rating;
+/**
+ * Allows either the customer or assigned artisan to cancel if they don't agree,
+ * even after an offer has been accepted.
+ */
+export async function cancelJob(idToken: string, jobId: JobId) {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const uid = decoded.uid;
+
+    const [job] = await db
+        .select()
+        .from(jobs)
+        .where(eq(jobs.id, jobId))
+        .limit(1);
+
+    if (!job) {
+        throw new Error("Job not found.");
+    }
+
+    const isCustomer = job.customerId === uid;
+    const isArtisan = job.assignedArtisanId === uid;
+
+    if (!isCustomer && !isArtisan) {
+        throw new Error("You are not authorized to cancel this job.");
+    }
+
+    if (
+        job.status === "completed" ||
+        job.status === "cancelled" ||
+        job.status === "declined"
+    ) {
+        throw new Error(`Cannot cancel a job that is already ${job.status}.`);
+    }
 
     await db
-        .update(artisanProfiles)
-        .set({ avgRating: newAvg, updatedAt: new Date() })
-        .where(eq(artisanProfiles.userId, job.assignedArtisanId));
+        .update(jobs)
+        .set({ status: "cancelled" })
+        .where(eq(jobs.id, jobId));
 
-    return { success: true, avgRating: newAvg };
+    const otherUserId = isCustomer ? job.assignedArtisanId : job.customerId;
+    if (otherUserId) {
+        const otherUser = await db
+            .select({ email: users.email, name: users.name })
+            .from(users)
+            .where(eq(users.id, otherUserId))
+            .limit(1);
+
+        if (otherUser[0]?.email) {
+            await sendNotificationEmail({
+                to: otherUser[0].email,
+                subject: `Job Cancelled: ${job.title}`,
+                heading: `Update on "${job.title}"`,
+                body: `The ${isCustomer ? "customer" : "artisan"} cancelled this job because terms were not finalized. Open your dashboard to view other opportunities.`,
+                ctaLabel: "Open Dashboard",
+            });
+        }
+    }
+
+    return { success: true, status: "cancelled" as const };
 }
