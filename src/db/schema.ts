@@ -5,6 +5,7 @@ import {
     doublePrecision,
     serial,
     timestamp,
+    boolean,
 } from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
@@ -31,6 +32,11 @@ export const artisanProfiles = pgTable("artisan_profiles", {
     suburb: text("suburb").notNull(),
     avgRating: doublePrecision("avg_rating").notNull().default(0),
     completedJobs: integer("completed_jobs").notNull().default(0),
+    // Business profile fields (safe defaults for existing artisans)
+    isBusiness: boolean("is_business").notNull().default(false),
+    businessName: text("business_name"),
+    registrationNumber: text("registration_number"),
+    defaultTeamSize: integer("default_team_size").notNull().default(1),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -44,6 +50,7 @@ export const jobs = pgTable("jobs", {
         onDelete: "set null",
     }),
     trade: text("trade").notNull(),
+    isSmallJob: boolean("is_small_job").notNull().default(false),
     title: text("title").notNull(),
     description: text("description").notNull(),
     budget: integer("budget"),
@@ -51,7 +58,12 @@ export const jobs = pgTable("jobs", {
     suburb: text("suburb").notNull(),
     mediaUrl: text("media_url"),
     mediaType: text("media_type"), // "image" | "video"
-    status: text("status").notNull().default("open"), // "open" | "pending" | "accepted" | "declined" | "completed"
+    // Crew arrival fields (safe defaults for existing jobs)
+    additionalPeopleCount: integer("additional_people_count")
+        .notNull()
+        .default(0),
+    crewNotes: text("crew_notes"),
+    status: text("status").notNull().default("open"), // "open" | "pending" | "accepted" | "awaiting_confirmation" | "declined" | "cancelled" | "completed"
     createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -67,6 +79,7 @@ export const portfolioItems = pgTable("portfolio_items", {
     videoUrl: text("video_url"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
 export const reviews = pgTable("reviews", {
     id: serial("id").primaryKey(),
     jobId: integer("job_id")

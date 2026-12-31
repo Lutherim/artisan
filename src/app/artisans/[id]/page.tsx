@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
@@ -7,8 +8,78 @@ import SendOfferModal from "@/components/SendOfferModal";
 import { getTradeCoverPlaceholder } from "@/lib/placeholders";
 import ImageWithFallback from "@/components/ImageWithFallback";
 
+const SITE_URL =
+    process.env.NEXT_PUBLIC_SITE_URL || "https://artisanfind.vercel.app";
+
 interface ArtisanPageProps {
     params: Promise<{ id: string }>;
+}
+
+async function getArtisanById(id: string) {
+    const rows = await db
+        .select({
+            id: users.id,
+            name: users.name,
+            avatarUrl: users.avatarUrl,
+            trade: artisanProfiles.trade,
+            bio: artisanProfiles.bio,
+            qualifications: artisanProfiles.qualifications,
+            coverImageUrl: artisanProfiles.coverImageUrl,
+            city: artisanProfiles.city,
+            suburb: artisanProfiles.suburb,
+            avgRating: artisanProfiles.avgRating,
+            completedJobs: artisanProfiles.completedJobs,
+            isBusiness: artisanProfiles.isBusiness,
+            businessName: artisanProfiles.businessName,
+            registrationNumber: artisanProfiles.registrationNumber,
+            defaultTeamSize: artisanProfiles.defaultTeamSize,
+        })
+        .from(artisanProfiles)
+        .innerJoin(users, eq(artisanProfiles.userId, users.id))
+        .where(eq(artisanProfiles.userId, id))
+        .limit(1);
+
+    return rows[0] ?? null;
+}
+
+export async function generateMetadata({
+    params,
+}: ArtisanPageProps): Promise<Metadata> {
+    const { id } = await params;
+    const artisan = await getArtisanById(id);
+
+    if (!artisan) {
+        return {
+            title: "Artisan Not Found | SkillFinder",
+            robots: { index: false, follow: false },
+        };
+    }
+
+    const displayName =
+        artisan.isBusiness && artisan.businessName
+            ? artisan.businessName
+            : artisan.name;
+    const title = `${displayName} — ${artisan.trade} in ${artisan.suburb}, ${artisan.city}`;
+    const description =
+        artisan.bio?.slice(0, 155) ||
+        `Hire ${displayName}, a trusted local ${artisan.trade.toLowerCase()} in ${artisan.suburb}, ${artisan.city} for big projects and small home repairs on SkillFinder.`;
+
+    return {
+        title,
+        description,
+        alternates: {
+            canonical: `${SITE_URL}/artisans/${artisan.id}`,
+        },
+        openGraph: {
+            title,
+            description,
+            url: `${SITE_URL}/artisans/${artisan.id}`,
+            type: "profile",
+            images: artisan.coverImageUrl
+                ? [{ url: artisan.coverImageUrl, alt: displayName }]
+                : undefined,
+        },
+    };
 }
 
 export default async function ArtisanShowcasePage({
@@ -16,25 +87,8 @@ export default async function ArtisanShowcasePage({
 }: ArtisanPageProps) {
     const { id } = await params;
 
-    const [artisanRows, portfolio] = await Promise.all([
-        db
-            .select({
-                id: users.id,
-                name: users.name,
-                avatarUrl: users.avatarUrl,
-                trade: artisanProfiles.trade,
-                bio: artisanProfiles.bio,
-                qualifications: artisanProfiles.qualifications,
-                coverImageUrl: artisanProfiles.coverImageUrl,
-                city: artisanProfiles.city,
-                suburb: artisanProfiles.suburb,
-                avgRating: artisanProfiles.avgRating,
-                completedJobs: artisanProfiles.completedJobs,
-            })
-            .from(artisanProfiles)
-            .innerJoin(users, eq(artisanProfiles.userId, users.id))
-            .where(eq(artisanProfiles.userId, id))
-            .limit(1),
+    const [artisan, portfolio] = await Promise.all([
+        getArtisanById(id),
         db
             .select({
                 id: portfolioItems.id,
@@ -49,16 +103,43 @@ export default async function ArtisanShowcasePage({
             .orderBy(desc(portfolioItems.id)),
     ]);
 
-    const artisan = artisanRows[0];
     if (!artisan) {
         notFound();
     }
 
+    const displayName =
+        artisan.isBusiness && artisan.businessName
+            ? artisan.businessName
+            : artisan.name;
     const coverFallback = getTradeCoverPlaceholder(artisan.trade);
-    const coverSrc = artisan.coverImageUrl || coverFallback;
+
+    const jsonLd = {
+        "@context": "https://schema.org",
+        "@type": "HomeAndConstructionBusiness",
+        name: displayName,
+        description:
+            artisan.bio ||
+            `${displayName} provides ${artisan.trade} services in ${artisan.suburb}, ${artisan.city}.`,
+        areaServed: `${artisan.suburb}, ${artisan.city}`,
+        url: `${SITE_URL}/artisans/${artisan.id}`,
+        ...(artisan.avgRating > 0
+            ? {
+                  aggregateRating: {
+                      "@type": "AggregateRating",
+                      ratingValue: artisan.avgRating,
+                      reviewCount: Math.max(artisan.completedJobs, 1),
+                  },
+              }
+            : {}),
+    };
 
     return (
         <main className="min-h-screen bg-linen text-charcoal pb-16">
+            <script
+                type="application/ld+json"
+                dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+            />
+
             {/* Top Back Bar */}
             <div className="max-w-4xl mx-auto px-4 pt-6 pb-3">
                 <Link
@@ -92,20 +173,31 @@ export default async function ArtisanShowcasePage({
                                     <ImageWithFallback
                                         src={artisan.avatarUrl}
                                         fallbackSrc={coverFallback}
-                                        alt={artisan.name}
+                                        alt={displayName}
                                         className="h-full w-full"
                                     />
                                 </div>
 
                                 <div className="pb-1">
-                                    <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-olive bg-sage px-2.5 py-0.5 rounded-full">
-                                        {artisan.trade}
-                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-olive bg-sage px-2.5 py-0.5 rounded-full">
+                                            {artisan.trade}
+                                        </span>
+                                        {artisan.isBusiness && (
+                                            <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-[#9A631E] bg-[#C88A3B]/15 px-2.5 py-0.5 rounded-full">
+                                                Business Profile
+                                            </span>
+                                        )}
+                                    </div>
                                     <h1 className="font-serif text-2xl sm:text-3xl font-bold mt-1">
-                                        {artisan.name}
+                                        {displayName}
                                     </h1>
                                     <p className="text-xs sm:text-sm text-charcoal/70">
                                         {artisan.suburb}, {artisan.city}
+                                        {artisan.isBusiness &&
+                                        artisan.businessName
+                                            ? ` • Contact: ${artisan.name}`
+                                            : ""}
                                     </p>
                                 </div>
                             </div>
@@ -113,13 +205,30 @@ export default async function ArtisanShowcasePage({
                             <div className="pt-2 sm:pt-0">
                                 <SendOfferModal
                                     artisanId={artisan.id}
-                                    artisanName={artisan.name}
+                                    artisanName={displayName}
                                     artisanTrade={artisan.trade}
                                     defaultCity={artisan.city}
                                     defaultSuburb={artisan.suburb}
                                 />
                             </div>
                         </div>
+
+                        {/* Business Details Strip */}
+                        {artisan.isBusiness && (
+                            <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl bg-sage/35 border border-olive/15 px-4 py-3 text-xs text-charcoal/85">
+                                <span className="font-semibold text-olive">
+                                    Team Size: {artisan.defaultTeamSize}{" "}
+                                    {artisan.defaultTeamSize === 1
+                                        ? "person"
+                                        : "people"}
+                                </span>
+                                {artisan.registrationNumber && (
+                                    <span>
+                                        • Reg No: {artisan.registrationNumber}
+                                    </span>
+                                )}
+                            </div>
+                        )}
 
                         {/* Stats Row */}
                         <div className="grid grid-cols-3 gap-3 mt-6 pt-5 border-t border-olive/10 text-center sm:text-left">
@@ -166,7 +275,7 @@ export default async function ArtisanShowcasePage({
                                 </h2>
                                 <p className="text-sm text-charcoal/80 leading-relaxed mt-1.5">
                                     {artisan.bio ||
-                                        `${artisan.name} is a local ${artisan.trade.toLowerCase()} serving ${artisan.suburb}, ${artisan.city}. Send a direct offer to discuss your job and get a quote.`}
+                                        `${displayName} is a local ${artisan.trade.toLowerCase()} serving ${artisan.suburb}, ${artisan.city}. Send a direct offer to discuss your job and get a quote.`}
                                 </p>
                             </div>
 
@@ -199,7 +308,7 @@ export default async function ArtisanShowcasePage({
 
                 {portfolio.length === 0 ? (
                     <div className="bg-white border border-olive/15 rounded-2xl p-8 text-center text-sm text-charcoal/65">
-                        {artisan.name} hasn&apos;t uploaded any before &amp;
+                        {displayName} hasn&apos;t uploaded any before &amp;
                         after projects yet.
                     </div>
                 ) : (

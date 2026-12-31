@@ -4,21 +4,9 @@ import { adminAuth } from "@/lib/firebase-admin";
 import { db } from "@/db";
 import { users, artisanProfiles, portfolioItems } from "@/db/schema";
 import { eq, and, desc } from "drizzle-orm";
+import { ALLOWED_TRADES } from "@/lib/trades";
 
 type PortfolioItemId = typeof portfolioItems.$inferSelect.id;
-
-const ALLOWED_TRADES = new Set([
-    "Plumber",
-    "Electrician",
-    "Builder",
-    "Carpenter",
-    "Roofer",
-    "Tiler",
-    "Painter",
-    "Cabinet Installer",
-    "Paver",
-    "General Handyman",
-]);
 
 function validateCloudinaryUrl(value: string | null | undefined) {
     if (!value) return;
@@ -28,8 +16,13 @@ function validateCloudinaryUrl(value: string | null | undefined) {
     } catch {
         throw new Error("One of the uploaded media URLs is invalid.");
     }
-    if (parsed.protocol !== "https:" || parsed.hostname !== "res.cloudinary.com") {
-        throw new Error("Profile media must be uploaded through the approved image service.");
+    if (
+        parsed.protocol !== "https:" ||
+        parsed.hostname !== "res.cloudinary.com"
+    ) {
+        throw new Error(
+            "Profile media must be uploaded through the approved image service.",
+        );
     }
 }
 
@@ -59,6 +52,10 @@ export async function getMyProfile(idToken: string) {
                 coverImageUrl: artisanProfiles.coverImageUrl,
                 avgRating: artisanProfiles.avgRating,
                 completedJobs: artisanProfiles.completedJobs,
+                isBusiness: artisanProfiles.isBusiness,
+                businessName: artisanProfiles.businessName,
+                registrationNumber: artisanProfiles.registrationNumber,
+                defaultTeamSize: artisanProfiles.defaultTeamSize,
             })
             .from(artisanProfiles)
             .where(eq(artisanProfiles.userId, uid))
@@ -99,6 +96,10 @@ interface UpdateProfileInput {
     bio?: string;
     qualifications?: string;
     coverImageUrl?: string | null;
+    isBusiness?: boolean;
+    businessName?: string | null;
+    registrationNumber?: string | null;
+    defaultTeamSize?: number;
 }
 
 export async function updateMyProfile(input: UpdateProfileInput) {
@@ -117,8 +118,17 @@ export async function updateMyProfile(input: UpdateProfileInput) {
     if (input.trade && !ALLOWED_TRADES.has(input.trade.trim())) {
         throw new Error("Choose a valid artisan trade.");
     }
-    if ((input.bio || "").length > 2000 || (input.qualifications || "").length > 1500) {
+    if (
+        (input.bio || "").length > 2000 ||
+        (input.qualifications || "").length > 1500
+    ) {
         throw new Error("Your bio or qualifications are too long.");
+    }
+    if ((input.businessName || "").trim().length > 100) {
+        throw new Error("Keep your business name under 100 characters.");
+    }
+    if ((input.registrationNumber || "").trim().length > 50) {
+        throw new Error("Keep your registration number under 50 characters.");
     }
     validateCloudinaryUrl(input.avatarUrl);
     validateCloudinaryUrl(input.coverImageUrl);
@@ -143,6 +153,17 @@ export async function updateMyProfile(input: UpdateProfileInput) {
         .limit(1);
 
     if (existingArtisan.length > 0) {
+        const safeTeamSize =
+            input.defaultTeamSize !== undefined
+                ? Math.min(
+                      Math.max(
+                          Math.floor(Number(input.defaultTeamSize) || 1),
+                          1,
+                      ),
+                      50,
+                  )
+                : undefined;
+
         await db
             .update(artisanProfiles)
             .set({
@@ -153,6 +174,21 @@ export async function updateMyProfile(input: UpdateProfileInput) {
                 suburb: input.suburb.trim(),
                 ...(input.coverImageUrl !== undefined
                     ? { coverImageUrl: input.coverImageUrl }
+                    : {}),
+                ...(input.isBusiness !== undefined
+                    ? { isBusiness: input.isBusiness }
+                    : {}),
+                ...(input.businessName !== undefined
+                    ? { businessName: input.businessName?.trim() || null }
+                    : {}),
+                ...(input.registrationNumber !== undefined
+                    ? {
+                          registrationNumber:
+                              input.registrationNumber?.trim() || null,
+                      }
+                    : {}),
+                ...(safeTeamSize !== undefined
+                    ? { defaultTeamSize: safeTeamSize }
                     : {}),
                 updatedAt: new Date(),
             })
@@ -179,7 +215,9 @@ export async function addPortfolioItem(input: AddPortfolioInput) {
         throw new Error("Give this project a title (up to 120 characters).");
     }
     if ((input.description || "").length > 1500) {
-        throw new Error("Please keep the project description under 1,500 characters.");
+        throw new Error(
+            "Please keep the project description under 1,500 characters.",
+        );
     }
 
     const artisan = await db

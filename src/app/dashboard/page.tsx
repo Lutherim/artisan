@@ -20,12 +20,15 @@ interface DashboardJob {
     title: string;
     description: string;
     trade: string;
+    isSmallJob: boolean;
     budget: number | null;
     city: string;
     suburb: string;
     status: string;
     mediaUrl: string | null;
     mediaType: string | null;
+    additionalPeopleCount: number;
+    crewNotes: string | null;
     customerId: string;
     assignedArtisanId: string | null;
     customerName: string;
@@ -33,7 +36,13 @@ interface DashboardJob {
     customerPhone: string | null;
     artisanName: string | null;
     artisanPhone: string | null;
+    artisanBusinessName: string | null;
     reviewRating: number | null;
+}
+
+interface AcceptTarget {
+    mode: "open" | "direct";
+    job: DashboardJob;
 }
 
 function toWhatsAppUrl(phone: string, jobTitle: string) {
@@ -68,6 +77,31 @@ function formatStatusBadge(status: string) {
         default:
             return { label: "Pending", cls: "bg-[#C88A3B]/15 text-[#C88A3B]" };
     }
+}
+
+function CrewArrivalBanner({
+    additionalPeopleCount,
+    crewNotes,
+}: {
+    additionalPeopleCount: number;
+    crewNotes: string | null;
+}) {
+    const total = 1 + (additionalPeopleCount || 0);
+    return (
+        <div className="rounded-xl bg-sage/35 border border-olive/15 px-3.5 py-2.5 text-xs text-charcoal/85 space-y-0.5">
+            <p className="font-semibold text-olive">
+                Arrival Headcount:{" "}
+                {additionalPeopleCount > 0
+                    ? `${total} people total (Artisan + ${additionalPeopleCount} additional ${
+                          additionalPeopleCount === 1 ? "person" : "people"
+                      })`
+                    : "1 person (Artisan solo)"}
+            </p>
+            {crewNotes && (
+                <p className="text-charcoal/75">Crew note: {crewNotes}</p>
+            )}
+        </div>
+    );
 }
 
 function JobProgressTracker({ status }: { status: string }) {
@@ -148,6 +182,7 @@ export default function DashboardPage() {
     const [user, setUser] = useState<User | null>(null);
     const [isArtisan, setIsArtisan] = useState(false);
     const [artisanCity, setArtisanCity] = useState<string | null>(null);
+    const [defaultTeamSize, setDefaultTeamSize] = useState(1);
     const [artisanStats, setArtisanStats] = useState({
         avgRating: 0,
         completedJobs: 0,
@@ -159,6 +194,12 @@ export default function DashboardPage() {
     const [updatingId, setUpdatingId] = useState<number | null>(null);
     const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
+
+    // Crew-size acceptance modal state
+    const [acceptTarget, setAcceptTarget] = useState<AcceptTarget | null>(null);
+    const [bringingExtra, setBringingExtra] = useState(false);
+    const [extraCount, setExtraCount] = useState(1);
+    const [crewNotes, setCrewNotes] = useState("");
 
     // Per-job customer rating state
     const [selectedRatings, setSelectedRatings] = useState<
@@ -173,6 +214,7 @@ export default function DashboardPage() {
         const data = await getDashboardOffers(idToken);
         setIsArtisan(data.isArtisan);
         setArtisanCity(data.artisanCity);
+        setDefaultTeamSize(data.artisanDefaultTeamSize ?? 1);
         setArtisanStats(data.artisanStats);
         setJobs(data.jobs);
         setOpenJobs(data.openJobs);
@@ -194,7 +236,6 @@ export default function DashboardPage() {
         return () => unsubscribe();
     }, [loadData]);
 
-    // Lightweight auto-refresh every 45s when tab is visible
     useEffect(() => {
         if (!user) return;
         const interval = setInterval(() => {
@@ -205,10 +246,85 @@ export default function DashboardPage() {
         return () => clearInterval(interval);
     }, [user, loadData]);
 
-    async function handleStatusChange(
-        jobId: number,
-        newStatus: "accepted" | "declined",
-    ) {
+    function openAcceptModal(mode: "open" | "direct", job: DashboardJob) {
+        const suggestedExtra = Math.max(defaultTeamSize - 1, 0);
+        setBringingExtra(suggestedExtra > 0);
+        setExtraCount(suggestedExtra > 0 ? suggestedExtra : 1);
+        setCrewNotes("");
+        setError(null);
+        setAcceptTarget({ mode, job });
+    }
+
+    async function handleConfirmAcceptModal(e: React.FormEvent) {
+        e.preventDefault();
+        if (!user || !acceptTarget) return;
+
+        const { mode, job } = acceptTarget;
+        const additionalPeopleCount = bringingExtra
+            ? Math.min(Math.max(Math.floor(extraCount) || 1, 1), 20)
+            : 0;
+        const trimmedNotes = bringingExtra ? crewNotes.trim() : "";
+
+        setUpdatingId(job.id);
+        setError(null);
+
+        const previousOpen = openJobs;
+        const previousJobs = jobs;
+
+        if (mode === "open") {
+            setOpenJobs((prev) => prev.filter((j) => j.id !== job.id));
+            setJobs((prev) => [
+                {
+                    ...job,
+                    assignedArtisanId: user.uid,
+                    status: "accepted",
+                    additionalPeopleCount,
+                    crewNotes: trimmedNotes || null,
+                },
+                ...prev,
+            ]);
+        } else {
+            setJobs((prev) =>
+                prev.map((j) =>
+                    j.id === job.id
+                        ? {
+                              ...j,
+                              status: "accepted",
+                              additionalPeopleCount,
+                              crewNotes: trimmedNotes || null,
+                          }
+                        : j,
+                ),
+            );
+        }
+
+        setAcceptTarget(null);
+
+        try {
+            const idToken = await user.getIdToken();
+            if (mode === "open") {
+                await claimOpenJob(idToken, job.id, {
+                    additionalPeopleCount,
+                    crewNotes: trimmedNotes,
+                });
+            } else {
+                await updateOfferStatus(idToken, job.id, "accepted", {
+                    additionalPeopleCount,
+                    crewNotes: trimmedNotes,
+                });
+            }
+        } catch (err: unknown) {
+            setOpenJobs(previousOpen);
+            setJobs(previousJobs);
+            setError(
+                err instanceof Error ? err.message : "Could not accept job.",
+            );
+        } finally {
+            setUpdatingId(null);
+        }
+    }
+
+    async function handleDeclineOffer(jobId: number) {
         if (!user) return;
         setUpdatingId(jobId);
         setError(null);
@@ -216,44 +332,17 @@ export default function DashboardPage() {
         const previousJobs = jobs;
         setJobs((prev) =>
             prev.map((job) =>
-                job.id === jobId ? { ...job, status: newStatus } : job,
+                job.id === jobId ? { ...job, status: "declined" } : job,
             ),
         );
 
         try {
             const idToken = await user.getIdToken();
-            await updateOfferStatus(idToken, jobId, newStatus);
+            await updateOfferStatus(idToken, jobId, "declined");
         } catch (err: unknown) {
             setJobs(previousJobs);
             setError(
                 err instanceof Error ? err.message : "Could not update status.",
-            );
-        } finally {
-            setUpdatingId(null);
-        }
-    }
-
-    async function handleClaimJob(job: DashboardJob) {
-        if (!user) return;
-        setUpdatingId(job.id);
-        setError(null);
-
-        const previousOpen = openJobs;
-        const previousJobs = jobs;
-        setOpenJobs((prev) => prev.filter((j) => j.id !== job.id));
-        setJobs((prev) => [
-            { ...job, assignedArtisanId: user.uid, status: "accepted" },
-            ...prev,
-        ]);
-
-        try {
-            const idToken = await user.getIdToken();
-            await claimOpenJob(idToken, job.id);
-        } catch (err: unknown) {
-            setOpenJobs(previousOpen);
-            setJobs(previousJobs);
-            setError(
-                err instanceof Error ? err.message : "Could not accept job.",
             );
         } finally {
             setUpdatingId(null);
@@ -419,6 +508,7 @@ export default function DashboardPage() {
     const incomingOffers = jobs.filter((j) => j.assignedArtisanId === user.uid);
     const sentOffers = jobs.filter((j) => j.customerId === user.uid);
     const availableOpenJobs = openJobs.filter((j) => j.customerId !== user.uid);
+    const modalTotalPeople = 1 + (bringingExtra ? extraCount : 0);
 
     return (
         <main className="min-h-screen bg-linen text-charcoal py-8 px-4">
@@ -445,7 +535,6 @@ export default function DashboardPage() {
                     )}
                 </div>
 
-                {/* Animated Live Rating Card for Artisans */}
                 {isArtisan && (
                     <AnimatedRatingBadge
                         rating={artisanStats.avgRating}
@@ -484,9 +573,16 @@ export default function DashboardPage() {
                                     >
                                         <div className="flex flex-wrap items-start justify-between gap-3">
                                             <div>
-                                                <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-olive bg-sage px-2.5 py-0.5 rounded-full mb-1.5">
-                                                    {job.trade}
-                                                </span>
+                                                <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                                                    <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-olive bg-sage px-2.5 py-0.5 rounded-full">
+                                                        {job.trade}
+                                                    </span>
+                                                    {job.isSmallJob && (
+                                                        <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-[#9A631E] bg-[#C88A3B]/15 px-2.5 py-0.5 rounded-full">
+                                                            Small Job
+                                                        </span>
+                                                    )}
+                                                </div>
                                                 <h3 className="font-serif font-semibold text-lg">
                                                     {job.title}
                                                 </h3>
@@ -530,7 +626,7 @@ export default function DashboardPage() {
                                                 type="button"
                                                 disabled={updatingId === job.id}
                                                 onClick={() =>
-                                                    handleClaimJob(job)
+                                                    openAcceptModal("open", job)
                                                 }
                                                 className="min-h-[44px] px-5 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition disabled:opacity-50"
                                             >
@@ -561,6 +657,11 @@ export default function DashboardPage() {
                                     const canCancel =
                                         job.status === "accepted" ||
                                         job.status === "awaiting_confirmation";
+                                    const showCrew =
+                                        job.status === "accepted" ||
+                                        job.status ===
+                                            "awaiting_confirmation" ||
+                                        job.status === "completed";
 
                                     return (
                                         <div
@@ -569,6 +670,16 @@ export default function DashboardPage() {
                                         >
                                             <div className="flex flex-wrap items-start justify-between gap-3">
                                                 <div>
+                                                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                                        <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-olive bg-sage px-2.5 py-0.5 rounded-full">
+                                                            {job.trade}
+                                                        </span>
+                                                        {job.isSmallJob && (
+                                                            <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-[#9A631E] bg-[#C88A3B]/15 px-2.5 py-0.5 rounded-full">
+                                                                Small Job
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                     <h3 className="font-serif font-semibold text-lg">
                                                         {job.title}
                                                     </h3>
@@ -588,6 +699,15 @@ export default function DashboardPage() {
                                             <JobProgressTracker
                                                 status={job.status}
                                             />
+
+                                            {showCrew && (
+                                                <CrewArrivalBanner
+                                                    additionalPeopleCount={
+                                                        job.additionalPeopleCount
+                                                    }
+                                                    crewNotes={job.crewNotes}
+                                                />
+                                            )}
 
                                             <p className="text-sm text-charcoal/80">
                                                 {job.description}
@@ -626,9 +746,8 @@ export default function DashboardPage() {
                                                                 job.id
                                                             }
                                                             onClick={() =>
-                                                                handleStatusChange(
+                                                                handleDeclineOffer(
                                                                     job.id,
-                                                                    "declined",
                                                                 )
                                                             }
                                                             className="min-h-[44px] px-4 rounded-xl border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold transition"
@@ -642,9 +761,9 @@ export default function DashboardPage() {
                                                                 job.id
                                                             }
                                                             onClick={() =>
-                                                                handleStatusChange(
-                                                                    job.id,
-                                                                    "accepted",
+                                                                openAcceptModal(
+                                                                    "direct",
+                                                                    job,
                                                                 )
                                                             }
                                                             className="min-h-[44px] px-5 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
@@ -728,7 +847,6 @@ export default function DashboardPage() {
                                                 )}
                                             </div>
 
-                                            {/* Cancel Option Even After Accepting */}
                                             {canCancel && (
                                                 <div className="pt-1">
                                                     {confirmCancelId !==
@@ -824,6 +942,14 @@ export default function DashboardPage() {
                                     job.status === "pending" ||
                                     job.status === "accepted" ||
                                     job.status === "awaiting_confirmation";
+                                const showCrew =
+                                    job.status === "accepted" ||
+                                    job.status === "awaiting_confirmation" ||
+                                    job.status === "completed";
+                                const providerDisplayName =
+                                    job.artisanBusinessName ||
+                                    job.artisanName ||
+                                    "Artisan";
 
                                 return (
                                     <div
@@ -832,12 +958,21 @@ export default function DashboardPage() {
                                     >
                                         <div className="flex flex-wrap items-start justify-between gap-4">
                                             <div>
+                                                <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                                    <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-olive bg-sage px-2.5 py-0.5 rounded-full">
+                                                        {job.trade}
+                                                    </span>
+                                                    {job.isSmallJob && (
+                                                        <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-[#9A631E] bg-[#C88A3B]/15 px-2.5 py-0.5 rounded-full">
+                                                            Small Job
+                                                        </span>
+                                                    )}
+                                                </div>
                                                 <h3 className="font-serif font-semibold text-base sm:text-lg">
                                                     {job.title}
                                                 </h3>
                                                 <p className="text-xs text-charcoal/65 mt-0.5">
-                                                    {job.trade} • {job.suburb},{" "}
-                                                    {job.city} • R
+                                                    {job.suburb}, {job.city} • R
                                                     {job.budget ?? 0}
                                                 </p>
                                             </div>
@@ -855,8 +990,9 @@ export default function DashboardPage() {
                                                             className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-semibold transition"
                                                         >
                                                             WhatsApp{" "}
-                                                            {job.artisanName ||
-                                                                "Artisan"}
+                                                            {
+                                                                providerDisplayName
+                                                            }
                                                         </a>
                                                     )}
                                                 <span
@@ -870,6 +1006,15 @@ export default function DashboardPage() {
                                         <JobProgressTracker
                                             status={job.status}
                                         />
+
+                                        {showCrew && (
+                                            <CrewArrivalBanner
+                                                additionalPeopleCount={
+                                                    job.additionalPeopleCount
+                                                }
+                                                crewNotes={job.crewNotes}
+                                            />
+                                        )}
 
                                         {job.mediaUrl && (
                                             <div className="rounded-xl overflow-hidden border border-olive/15 bg-linen/50 max-w-xs">
@@ -889,14 +1034,13 @@ export default function DashboardPage() {
                                             </div>
                                         )}
 
-                                        {/* Customer Verification + Star Rating (Step 2 of Handshake) */}
                                         {canConfirm && (
                                             <div className="bg-linen/70 border border-olive/15 rounded-xl p-4 space-y-3">
                                                 <p className="text-xs font-semibold text-charcoal">
                                                     {job.status ===
                                                     "awaiting_confirmation"
-                                                        ? `${job.artisanName || "Your artisan"} marked this job finished. Confirm completion and rate their work:`
-                                                        : `Once ${job.artisanName || "your artisan"} finishes the job, confirm completion and rate below:`}
+                                                        ? `${providerDisplayName} marked this job finished. Confirm completion and rate their work:`
+                                                        : `Once ${providerDisplayName} finishes the job, confirm completion and rate below:`}
                                                 </p>
 
                                                 <div className="flex items-center gap-1.5">
@@ -993,22 +1137,21 @@ export default function DashboardPage() {
                                             </div>
                                         )}
 
-                                        {/* Already Completed: Show Rating or Allow Late Rating */}
                                         {job.status === "completed" && (
                                             <div className="pt-3 border-t border-olive/10">
                                                 {job.reviewRating ? (
                                                     <p className="text-xs font-semibold text-[#C88A3B]">
                                                         Thanks for rating{" "}
-                                                        {job.artisanName ||
-                                                            "your artisan"}
-                                                        : ★ {job.reviewRating}/5
+                                                        {providerDisplayName}: ★{" "}
+                                                        {job.reviewRating}/5
                                                     </p>
                                                 ) : (
                                                     <div className="bg-linen/70 border border-olive/15 rounded-xl p-4 space-y-3">
                                                         <p className="text-xs font-semibold text-charcoal">
                                                             Want to rate{" "}
-                                                            {job.artisanName ||
-                                                                "your artisan"}
+                                                            {
+                                                                providerDisplayName
+                                                            }
                                                             ?
                                                         </p>
                                                         <div className="flex items-center gap-1.5">
@@ -1094,7 +1237,6 @@ export default function DashboardPage() {
                                             </div>
                                         )}
 
-                                        {/* Cancel Option Even After Accepted */}
                                         {canCancel && (
                                             <div className="pt-1">
                                                 {confirmCancelId !== job.id ? (
@@ -1161,6 +1303,126 @@ export default function DashboardPage() {
                     </section>
                 )}
             </div>
+
+            {/* Crew Headcount Modal on Job Acceptance */}
+            {acceptTarget && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-charcoal/50 p-4">
+                    <form
+                        onSubmit={handleConfirmAcceptModal}
+                        className="w-full max-w-md rounded-2xl bg-white border border-olive/15 p-6 shadow-xl space-y-4"
+                    >
+                        <div>
+                            <h3 className="font-serif text-lg font-bold text-charcoal">
+                                Confirm Who Is Coming
+                            </h3>
+                            <p className="text-xs text-charcoal/70 mt-0.5">
+                                {acceptTarget.job.title} •{" "}
+                                {acceptTarget.job.suburb}
+                            </p>
+                        </div>
+
+                        <div className="space-y-2">
+                            <p className="text-xs font-semibold text-charcoal">
+                                Are you coming with additional people
+                                (assistants or crew)?
+                            </p>
+                            <div className="grid grid-cols-2 gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setBringingExtra(false)}
+                                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-semibold transition ${
+                                        !bringingExtra
+                                            ? "border-olive bg-sage text-olive"
+                                            : "border-olive/20 bg-white text-charcoal/70"
+                                    }`}
+                                >
+                                    No, just me (1)
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setBringingExtra(true)}
+                                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-semibold transition ${
+                                        bringingExtra
+                                            ? "border-olive bg-sage text-olive"
+                                            : "border-olive/20 bg-white text-charcoal/70"
+                                    }`}
+                                >
+                                    Yes, bringing help
+                                </button>
+                            </div>
+                        </div>
+
+                        {bringingExtra && (
+                            <div className="space-y-3 rounded-xl bg-linen/70 border border-olive/15 p-3.5">
+                                <label className="block text-xs font-semibold text-charcoal">
+                                    How many additional people are coming with
+                                    you?
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        max={20}
+                                        required
+                                        value={extraCount}
+                                        onChange={(e) =>
+                                            setExtraCount(
+                                                Math.min(
+                                                    Math.max(
+                                                        Number(
+                                                            e.target.value,
+                                                        ) || 1,
+                                                        1,
+                                                    ),
+                                                    20,
+                                                ),
+                                            )
+                                        }
+                                        className="mt-1.5 w-full min-h-[44px] rounded-xl border border-olive/20 bg-white px-3 text-sm"
+                                    />
+                                </label>
+
+                                <label className="block text-xs font-semibold text-charcoal">
+                                    Optional note for the customer
+                                    <input
+                                        type="text"
+                                        maxLength={300}
+                                        value={crewNotes}
+                                        onChange={(e) =>
+                                            setCrewNotes(e.target.value)
+                                        }
+                                        placeholder="e.g. Bringing 1 apprentice for heavy lifting"
+                                        className="mt-1.5 w-full min-h-[44px] rounded-xl border border-olive/20 bg-white px-3 text-xs"
+                                    />
+                                </label>
+                            </div>
+                        )}
+
+                        <div className="rounded-xl bg-[#C88A3B]/10 border border-[#C88A3B]/25 px-3.5 py-2.5 text-xs text-charcoal/85">
+                            The customer will be notified that{" "}
+                            <strong>{modalTotalPeople}</strong>{" "}
+                            {modalTotalPeople === 1
+                                ? "person is"
+                                : "people are"}{" "}
+                            arriving for safety and gate access.
+                        </div>
+
+                        <div className="flex justify-end gap-2 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setAcceptTarget(null)}
+                                className="min-h-[44px] px-4 rounded-xl border border-olive/20 text-xs font-semibold text-charcoal/75"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                className="min-h-[44px] px-5 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
+                            >
+                                Confirm &amp; Accept
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            )}
         </main>
     );
 }

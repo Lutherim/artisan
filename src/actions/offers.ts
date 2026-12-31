@@ -6,6 +6,7 @@ import { jobs, users, artisanProfiles, reviews } from "@/db/schema";
 import { eq, and, or, desc, isNull, ilike, avg, count } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { sendNotificationEmail } from "@/lib/email";
+import { ALLOWED_TRADES, isSmallJobTrade } from "@/lib/trades";
 
 interface DirectOfferInput {
     idToken: string;
@@ -18,6 +19,7 @@ interface DirectOfferInput {
     suburb: string;
     mediaUrl?: string | null;
     mediaType?: "image" | "video" | null;
+    isSmallJob?: boolean;
 }
 
 interface PublicJobInput {
@@ -30,22 +32,37 @@ interface PublicJobInput {
     suburb: string;
     mediaUrl?: string | null;
     mediaType?: "image" | "video" | null;
+    isSmallJob?: boolean;
+}
+
+export interface CrewArrivalInput {
+    additionalPeopleCount?: number;
+    crewNotes?: string;
 }
 
 type JobId = typeof jobs.$inferSelect.id;
 
-const ALLOWED_TRADES = new Set([
-    "Plumber",
-    "Electrician",
-    "Builder",
-    "Carpenter",
-    "Roofer",
-    "Tiler",
-    "Painter",
-    "Cabinet Installer",
-    "Paver",
-    "General Handyman",
-]);
+function normalizeCrewInput(crew?: CrewArrivalInput) {
+    const rawCount = Number(crew?.additionalPeopleCount ?? 0);
+    const additionalPeopleCount = Number.isFinite(rawCount)
+        ? Math.min(Math.max(Math.floor(rawCount), 0), 20)
+        : 0;
+    const crewNotes =
+        typeof crew?.crewNotes === "string" && crew.crewNotes.trim().length > 0
+            ? crew.crewNotes.trim().slice(0, 300)
+            : null;
+    const totalPeople = 1 + additionalPeopleCount;
+    const crewEmailText =
+        additionalPeopleCount === 0
+            ? "They confirmed they are coming solo (1 person total)."
+            : `They confirmed they are coming with ${additionalPeopleCount} additional ${
+                  additionalPeopleCount === 1 ? "person" : "people"
+              } (${totalPeople} people total).${
+                  crewNotes ? ` Note: "${crewNotes}".` : ""
+              }`;
+
+    return { additionalPeopleCount, crewNotes, totalPeople, crewEmailText };
+}
 
 function validateMediaUrl(mediaUrl?: string | null) {
     if (!mediaUrl) return;
@@ -111,7 +128,12 @@ export async function getUserRole(idToken: string) {
 
     const [artisan, userRecord] = await Promise.all([
         db
-            .select({ userId: artisanProfiles.userId })
+            .select({
+                userId: artisanProfiles.userId,
+                isBusiness: artisanProfiles.isBusiness,
+                businessName: artisanProfiles.businessName,
+                defaultTeamSize: artisanProfiles.defaultTeamSize,
+            })
             .from(artisanProfiles)
             .where(eq(artisanProfiles.userId, decoded.uid))
             .limit(1),
@@ -124,6 +146,9 @@ export async function getUserRole(idToken: string) {
 
     return {
         isArtisan: artisan.length > 0,
+        isBusiness: artisan[0]?.isBusiness ?? false,
+        businessName: artisan[0]?.businessName || null,
+        defaultTeamSize: artisan[0]?.defaultTeamSize ?? 1,
         name: userRecord[0]?.name || null,
         city: userRecord[0]?.city || null,
     };
@@ -185,10 +210,14 @@ export async function sendDirectOffer(input: DirectOfferInput) {
         throw new Error("This artisan profile is no longer available.");
     }
 
+    const chosenTrade = input.trade || artisanProfile[0].trade;
+    const isSmallJob = input.isSmallJob ?? isSmallJobTrade(chosenTrade);
+
     await db.insert(jobs).values({
         customerId,
         assignedArtisanId: input.artisanId,
-        trade: artisanProfile[0].trade,
+        trade: chosenTrade,
+        isSmallJob,
         title: input.title.trim(),
         description: input.description.trim() || "See attached photo/video.",
         budget: Math.floor(input.budget),
@@ -258,10 +287,13 @@ export async function createPublicJob(input: PublicJobInput) {
         throw new Error("Only customer accounts can post public jobs.");
     }
 
+    const isSmallJob = input.isSmallJob ?? isSmallJobTrade(input.trade);
+
     await db.insert(jobs).values({
         customerId,
         assignedArtisanId: null,
         trade: input.trade,
+        isSmallJob,
         title: input.title.trim(),
         description: input.description.trim() || "See attached photo/video.",
         budget: input.budget > 0 ? Math.floor(input.budget) : null,
@@ -281,6 +313,10 @@ export async function getDashboardOffers(idToken: string) {
 
     const customerUser = alias(users, "customer_user");
     const artisanUser = alias(users, "artisan_user");
+    const assignedArtisanProfile = alias(
+        artisanProfiles,
+        "assigned_artisan_profile",
+    );
 
     const artisanCheck = await db
         .select({
@@ -288,6 +324,9 @@ export async function getDashboardOffers(idToken: string) {
             city: artisanProfiles.city,
             avgRating: artisanProfiles.avgRating,
             completedJobs: artisanProfiles.completedJobs,
+            isBusiness: artisanProfiles.isBusiness,
+            businessName: artisanProfiles.businessName,
+            defaultTeamSize: artisanProfiles.defaultTeamSize,
         })
         .from(artisanProfiles)
         .where(eq(artisanProfiles.userId, uid))
@@ -311,12 +350,15 @@ export async function getDashboardOffers(idToken: string) {
             title: jobs.title,
             description: jobs.description,
             trade: jobs.trade,
+            isSmallJob: jobs.isSmallJob,
             budget: jobs.budget,
             city: jobs.city,
             suburb: jobs.suburb,
             status: jobs.status,
             mediaUrl: jobs.mediaUrl,
             mediaType: jobs.mediaType,
+            additionalPeopleCount: jobs.additionalPeopleCount,
+            crewNotes: jobs.crewNotes,
             customerId: jobs.customerId,
             assignedArtisanId: jobs.assignedArtisanId,
             customerName: customerUser.name,
@@ -324,11 +366,16 @@ export async function getDashboardOffers(idToken: string) {
             customerPhone: customerUser.phone,
             artisanName: artisanUser.name,
             artisanPhone: artisanUser.phone,
+            artisanBusinessName: assignedArtisanProfile.businessName,
             reviewRating: reviews.rating,
         })
         .from(jobs)
         .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
         .leftJoin(artisanUser, eq(jobs.assignedArtisanId, artisanUser.id))
+        .leftJoin(
+            assignedArtisanProfile,
+            eq(jobs.assignedArtisanId, assignedArtisanProfile.userId),
+        )
         .leftJoin(reviews, eq(reviews.jobId, jobs.id))
         .where(
             isArtisan && artisanCity
@@ -351,12 +398,15 @@ export async function getDashboardOffers(idToken: string) {
                 title: jobs.title,
                 description: jobs.description,
                 trade: jobs.trade,
+                isSmallJob: jobs.isSmallJob,
                 budget: jobs.budget,
                 city: jobs.city,
                 suburb: jobs.suburb,
                 status: jobs.status,
                 mediaUrl: jobs.mediaUrl,
                 mediaType: jobs.mediaType,
+                additionalPeopleCount: jobs.additionalPeopleCount,
+                crewNotes: jobs.crewNotes,
                 customerId: jobs.customerId,
                 assignedArtisanId: jobs.assignedArtisanId,
                 customerName: customerUser.name,
@@ -364,11 +414,16 @@ export async function getDashboardOffers(idToken: string) {
                 customerPhone: customerUser.phone,
                 artisanName: artisanUser.name,
                 artisanPhone: artisanUser.phone,
+                artisanBusinessName: assignedArtisanProfile.businessName,
                 reviewRating: reviews.rating,
             })
             .from(jobs)
             .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
             .leftJoin(artisanUser, eq(jobs.assignedArtisanId, artisanUser.id))
+            .leftJoin(
+                assignedArtisanProfile,
+                eq(jobs.assignedArtisanId, assignedArtisanProfile.userId),
+            )
             .leftJoin(reviews, eq(reviews.jobId, jobs.id))
             .where(
                 and(
@@ -383,6 +438,9 @@ export async function getDashboardOffers(idToken: string) {
     return {
         uid,
         isArtisan,
+        isBusiness: artisanCheck[0]?.isBusiness ?? false,
+        businessName: artisanCheck[0]?.businessName || null,
+        artisanDefaultTeamSize: artisanCheck[0]?.defaultTeamSize ?? 1,
         artisanTrade: artisanCheck[0]?.trade || null,
         artisanCity,
         artisanStats: {
@@ -399,6 +457,7 @@ export async function updateOfferStatus(
     idToken: string,
     jobId: JobId,
     newStatus: "accepted" | "declined",
+    crew?: CrewArrivalInput,
 ) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
@@ -407,9 +466,20 @@ export async function updateOfferStatus(
         throw new Error("Invalid job status.");
     }
 
+    const { additionalPeopleCount, crewNotes, crewEmailText } =
+        normalizeCrewInput(crew);
+
     const updated = await db
         .update(jobs)
-        .set({ status: newStatus })
+        .set(
+            newStatus === "accepted"
+                ? {
+                      status: newStatus,
+                      additionalPeopleCount,
+                      crewNotes,
+                  }
+                : { status: newStatus },
+        )
         .where(
             and(
                 eq(jobs.id, jobId),
@@ -437,16 +507,25 @@ export async function updateOfferStatus(
                 to: customer[0].email,
                 subject: `Offer Accepted: ${updated[0].title}`,
                 heading: `Good news, ${customer[0].name}!`,
-                body: `Your job "${updated[0].title}" has been accepted. Open My Requests to message your artisan directly on WhatsApp.`,
+                body: `Your job "${updated[0].title}" has been accepted. ${crewEmailText} Open My Requests to message your artisan directly on WhatsApp.`,
                 ctaLabel: "Open My Requests",
             });
         }
     }
 
-    return { success: true, status: newStatus };
+    return {
+        success: true,
+        status: newStatus,
+        additionalPeopleCount,
+        crewNotes,
+    };
 }
 
-export async function claimOpenJob(idToken: string, jobId: JobId) {
+export async function claimOpenJob(
+    idToken: string,
+    jobId: JobId,
+    crew?: CrewArrivalInput,
+) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
 
@@ -460,11 +539,16 @@ export async function claimOpenJob(idToken: string, jobId: JobId) {
         throw new Error("Only registered artisans can accept open jobs.");
     }
 
+    const { additionalPeopleCount, crewNotes, crewEmailText } =
+        normalizeCrewInput(crew);
+
     const updated = await db
         .update(jobs)
         .set({
             assignedArtisanId: uid,
             status: "accepted",
+            additionalPeopleCount,
+            crewNotes,
         })
         .where(
             and(
@@ -492,12 +576,12 @@ export async function claimOpenJob(idToken: string, jobId: JobId) {
             to: customer[0].email,
             subject: `Artisan Found: ${updated[0].title}`,
             heading: "An artisan accepted your job!",
-            body: `A local artisan accepted "${updated[0].title}". Open My Requests to chat with them on WhatsApp.`,
+            body: `A local artisan accepted "${updated[0].title}". ${crewEmailText} Open My Requests to chat with them on WhatsApp.`,
             ctaLabel: "Open My Requests",
         });
     }
 
-    return { success: true };
+    return { success: true, additionalPeopleCount, crewNotes };
 }
 
 /**
@@ -544,7 +628,6 @@ export async function requestJobCompletion(idToken: string, jobId: JobId) {
 
 /**
  * Step 2 of completion: Customer confirms the job is really done & optionally rates 1-5.
- * Recalculates the artisan's true average across ALL customer reviews.
  */
 export async function confirmJobCompletionAndRate(input: {
     idToken: string;

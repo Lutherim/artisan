@@ -12,6 +12,10 @@ interface SyncUserInput {
     city: string;
     suburb: string;
     trade?: string;
+    isBusiness?: boolean;
+    businessName?: string;
+    registrationNumber?: string;
+    defaultTeamSize?: number;
 }
 
 export async function syncUserToNeon(input: SyncUserInput) {
@@ -45,6 +49,12 @@ export async function syncUserToNeon(input: SyncUserInput) {
         });
 
     if (input.role === "artisan" && input.trade) {
+        const isBusiness = Boolean(input.isBusiness);
+        const safeTeamSize = Math.min(
+            Math.max(Math.floor(Number(input.defaultTeamSize) || 1), 1),
+            50,
+        );
+
         await db
             .insert(artisanProfiles)
             .values({
@@ -52,6 +62,14 @@ export async function syncUserToNeon(input: SyncUserInput) {
                 trade: input.trade,
                 city: input.city,
                 suburb: input.suburb,
+                isBusiness,
+                businessName: isBusiness
+                    ? input.businessName?.trim() || null
+                    : null,
+                registrationNumber: isBusiness
+                    ? input.registrationNumber?.trim() || null
+                    : null,
+                defaultTeamSize: safeTeamSize,
             })
             .onConflictDoNothing();
     }
