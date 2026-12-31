@@ -5,12 +5,14 @@ import { useEffect, useState } from "react";
 interface AnimatedRatingBadgeProps {
     rating: number;
     completedJobs: number;
+    totalReviews?: number;
     label?: string;
 }
 
 export default function AnimatedRatingBadge({
     rating,
     completedJobs,
+    totalReviews = 0,
     label = "Your Live Rating",
 }: AnimatedRatingBadgeProps) {
     const [displayRating, setDisplayRating] = useState(0);
@@ -48,13 +50,16 @@ export default function AnimatedRatingBadge({
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-olive">
                     {label}
                 </p>
-                <div className="flex items-center gap-2">
+                <div className="flex items-baseline gap-2">
                     <span className="font-serif text-3xl font-bold text-charcoal tabular-nums">
                         {rating > 0 ? displayRating.toFixed(1) : "New"}
                     </span>
                     {rating > 0 && (
                         <span className="text-xs text-charcoal/55 font-medium">
                             / 5.0
+                            {totalReviews > 0
+                                ? ` (${totalReviews} ${totalReviews === 1 ? "review" : "reviews"})`
+                                : ""}
                         </span>
                     )}
                 </div>

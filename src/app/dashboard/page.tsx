@@ -8,12 +8,15 @@ import {
     getDashboardOffers,
     updateOfferStatus,
     claimOpenJob,
-    markJobCompleted,
+    requestJobCompletion,
+    confirmJobCompletionAndRate,
     submitJobReview,
+    cancelJob,
 } from "@/actions/offers";
+import AnimatedRatingBadge from "@/components/AnimatedRatingBadge";
 
 interface DashboardJob {
-    id: string | number;
+    id: number;
     title: string;
     description: string;
     trade: string;
@@ -42,6 +45,31 @@ function toWhatsAppUrl(phone: string, jobTitle: string) {
     return `https://wa.me/${formatted}?text=${text}`;
 }
 
+function formatStatusBadge(status: string) {
+    switch (status) {
+        case "completed":
+            return { label: "Completed", cls: "bg-olive text-white" };
+        case "awaiting_confirmation":
+            return {
+                label: "Awaiting Confirmation",
+                cls: "bg-[#C88A3B]/20 text-[#9A631E]",
+            };
+        case "accepted":
+            return { label: "Accepted", cls: "bg-sage text-olive" };
+        case "declined":
+            return { label: "Declined", cls: "bg-red-50 text-red-700" };
+        case "cancelled":
+            return {
+                label: "Cancelled",
+                cls: "bg-charcoal/10 text-charcoal/70",
+            };
+        case "open":
+            return { label: "Open", cls: "bg-sage text-olive" };
+        default:
+            return { label: "Pending", cls: "bg-[#C88A3B]/15 text-[#C88A3B]" };
+    }
+}
+
 function JobProgressTracker({ status }: { status: string }) {
     if (status === "declined") {
         return (
@@ -51,20 +79,39 @@ function JobProgressTracker({ status }: { status: string }) {
         );
     }
 
-    const step = status === "completed" ? 3 : status === "accepted" ? 2 : 1;
+    if (status === "cancelled") {
+        return (
+            <div className="text-xs font-semibold text-charcoal/70 bg-charcoal/5 border border-charcoal/15 rounded-lg px-3 py-1.5 inline-block">
+                Job Cancelled
+            </div>
+        );
+    }
+
+    const step =
+        status === "completed"
+            ? 4
+            : status === "awaiting_confirmation"
+              ? 3
+              : status === "accepted"
+                ? 2
+                : 1;
 
     const steps = [
         { num: 1, label: "Requested" },
         { num: 2, label: "Accepted" },
-        { num: 3, label: "Completed" },
+        { num: 3, label: "Verify Work" },
+        { num: 4, label: "Completed" },
     ];
 
     return (
-        <div className="flex items-center gap-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2 pt-1">
             {steps.map((s, idx) => {
                 const active = step >= s.num;
                 return (
-                    <div key={s.num} className="flex items-center gap-2">
+                    <div
+                        key={s.num}
+                        className="flex items-center gap-1.5 sm:gap-2"
+                    >
                         <div className="flex items-center gap-1.5">
                             <span
                                 className={`w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center ${
@@ -85,7 +132,7 @@ function JobProgressTracker({ status }: { status: string }) {
                         </div>
                         {idx < steps.length - 1 && (
                             <div
-                                className={`w-6 sm:w-10 h-0.5 rounded ${
+                                className={`w-4 sm:w-8 h-0.5 rounded ${
                                     step > s.num ? "bg-olive" : "bg-olive/15"
                                 }`}
                             />
@@ -101,18 +148,24 @@ export default function DashboardPage() {
     const [user, setUser] = useState<User | null>(null);
     const [isArtisan, setIsArtisan] = useState(false);
     const [artisanCity, setArtisanCity] = useState<string | null>(null);
+    const [artisanStats, setArtisanStats] = useState({
+        avgRating: 0,
+        completedJobs: 0,
+        totalReviews: 0,
+    });
     const [jobs, setJobs] = useState<DashboardJob[]>([]);
     const [openJobs, setOpenJobs] = useState<DashboardJob[]>([]);
     const [ready, setReady] = useState(false);
-    const [updatingId, setUpdatingId] = useState<string | number | null>(null);
+    const [updatingId, setUpdatingId] = useState<number | null>(null);
+    const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
 
     // Per-job customer rating state
     const [selectedRatings, setSelectedRatings] = useState<
-        Record<string | number, number>
+        Record<number, number>
     >({});
     const [reviewComments, setReviewComments] = useState<
-        Record<string | number, string>
+        Record<number, string>
     >({});
 
     const loadData = useCallback(async (currentUser: User) => {
@@ -120,6 +173,7 @@ export default function DashboardPage() {
         const data = await getDashboardOffers(idToken);
         setIsArtisan(data.isArtisan);
         setArtisanCity(data.artisanCity);
+        setArtisanStats(data.artisanStats);
         setJobs(data.jobs);
         setOpenJobs(data.openJobs);
     }, []);
@@ -152,7 +206,7 @@ export default function DashboardPage() {
     }, [user, loadData]);
 
     async function handleStatusChange(
-        jobId: string | number,
+        jobId: number,
         newStatus: "accepted" | "declined",
     ) {
         if (!user) return;
@@ -168,7 +222,7 @@ export default function DashboardPage() {
 
         try {
             const idToken = await user.getIdToken();
-            await updateOfferStatus(idToken, jobId as never, newStatus);
+            await updateOfferStatus(idToken, jobId, newStatus);
         } catch (err: unknown) {
             setJobs(previousJobs);
             setError(
@@ -194,7 +248,7 @@ export default function DashboardPage() {
 
         try {
             const idToken = await user.getIdToken();
-            await claimOpenJob(idToken, job.id as never);
+            await claimOpenJob(idToken, job.id);
         } catch (err: unknown) {
             setOpenJobs(previousOpen);
             setJobs(previousJobs);
@@ -206,7 +260,7 @@ export default function DashboardPage() {
         }
     }
 
-    async function handleCompleteJob(jobId: string | number) {
+    async function handleArtisanMarkDone(jobId: number) {
         if (!user) return;
         setUpdatingId(jobId);
         setError(null);
@@ -214,35 +268,77 @@ export default function DashboardPage() {
         const previousJobs = jobs;
         setJobs((prev) =>
             prev.map((job) =>
-                job.id === jobId ? { ...job, status: "completed" } : job,
+                job.id === jobId
+                    ? { ...job, status: "awaiting_confirmation" }
+                    : job,
             ),
         );
 
         try {
             const idToken = await user.getIdToken();
-            await markJobCompleted(idToken, jobId as never);
+            await requestJobCompletion(idToken, jobId);
         } catch (err: unknown) {
             setJobs(previousJobs);
             setError(
                 err instanceof Error
                     ? err.message
-                    : "Could not mark job completed.",
+                    : "Could not mark work done.",
             );
         } finally {
             setUpdatingId(null);
         }
     }
 
-    async function handleSubmitRating(jobId: string | number) {
+    async function handleCustomerConfirm(
+        jobId: number,
+        includeRating: boolean,
+    ) {
         if (!user) return;
-        const rating = selectedRatings[jobId] || 5;
+        const rating = includeRating ? (selectedRatings[jobId] ?? 5) : null;
+        const comment = includeRating ? reviewComments[jobId] || "" : undefined;
+        setUpdatingId(jobId);
+        setError(null);
+
+        try {
+            const idToken = await user.getIdToken();
+            await confirmJobCompletionAndRate({
+                idToken,
+                jobId,
+                rating,
+                comment,
+            });
+            setJobs((prev) =>
+                prev.map((job) =>
+                    job.id === jobId
+                        ? {
+                              ...job,
+                              status: "completed",
+                              reviewRating: rating ?? job.reviewRating,
+                          }
+                        : job,
+                ),
+            );
+        } catch (err: unknown) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not confirm completion.",
+            );
+        } finally {
+            setUpdatingId(null);
+        }
+    }
+
+    async function handleSubmitRating(jobId: number) {
+        if (!user) return;
+        const rating = selectedRatings[jobId] ?? 5;
         const comment = reviewComments[jobId] || "";
         setUpdatingId(jobId);
         setError(null);
 
         try {
             const idToken = await user.getIdToken();
-            await submitJobReview(idToken, jobId as never, rating, comment);
+            await submitJobReview(idToken, jobId, rating, comment);
             setJobs((prev) =>
                 prev.map((job) =>
                     job.id === jobId ? { ...job, reviewRating: rating } : job,
@@ -253,6 +349,32 @@ export default function DashboardPage() {
                 err instanceof Error
                     ? err.message
                     : "Could not submit your rating.",
+            );
+        } finally {
+            setUpdatingId(null);
+        }
+    }
+
+    async function handleCancelJob(jobId: number) {
+        if (!user) return;
+        setUpdatingId(jobId);
+        setError(null);
+
+        const previousJobs = jobs;
+        setJobs((prev) =>
+            prev.map((job) =>
+                job.id === jobId ? { ...job, status: "cancelled" } : job,
+            ),
+        );
+        setConfirmCancelId(null);
+
+        try {
+            const idToken = await user.getIdToken();
+            await cancelJob(idToken, jobId);
+        } catch (err: unknown) {
+            setJobs(previousJobs);
+            setError(
+                err instanceof Error ? err.message : "Could not cancel job.",
             );
         } finally {
             setUpdatingId(null);
@@ -309,7 +431,7 @@ export default function DashboardPage() {
                         <p className="text-sm text-charcoal/70 mt-1">
                             {isArtisan
                                 ? `Open jobs and direct requests in ${artisanCity || "your area"}.`
-                                : "Track job progress, chat on WhatsApp, and rate completed work."}
+                                : "Track job progress, chat on WhatsApp, verify completed work, and rate artisans."}
                         </p>
                     </div>
 
@@ -323,24 +445,31 @@ export default function DashboardPage() {
                     )}
                 </div>
 
+                {/* Animated Live Rating Card for Artisans */}
+                {isArtisan && (
+                    <AnimatedRatingBadge
+                        rating={artisanStats.avgRating}
+                        completedJobs={artisanStats.completedJobs}
+                        totalReviews={artisanStats.totalReviews}
+                    />
+                )}
+
                 {error && (
                     <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3">
                         {error}
                     </div>
                 )}
 
-                {/* ARTISAN VIEW: Both Open Jobs & Direct Requests Visible Immediately */}
+                {/* ARTISAN VIEW */}
                 {isArtisan ? (
                     <div className="space-y-10">
                         {/* 1. Open Customer Jobs in Artisan's Area */}
                         <section className="space-y-4">
-                            <div className="flex items-center justify-between">
-                                <h2 className="font-serif text-xl font-bold">
-                                    Open Customer Jobs in{" "}
-                                    {artisanCity || "Your Area"} (
-                                    {availableOpenJobs.length})
-                                </h2>
-                            </div>
+                            <h2 className="font-serif text-xl font-bold">
+                                Open Customer Jobs in{" "}
+                                {artisanCity || "Your Area"} (
+                                {availableOpenJobs.length})
+                            </h2>
 
                             {availableOpenJobs.length === 0 ? (
                                 <div className="bg-white border border-olive/15 rounded-2xl p-6 text-sm text-charcoal/65">
@@ -415,7 +544,7 @@ export default function DashboardPage() {
                             )}
                         </section>
 
-                        {/* 2. Direct Requests & Accepted/Completed Jobs */}
+                        {/* 2. Direct Requests & Active Jobs */}
                         <section className="space-y-4">
                             <h2 className="font-serif text-xl font-bold">
                                 Your Direct Requests &amp; Active Jobs (
@@ -427,157 +556,247 @@ export default function DashboardPage() {
                                     No direct offers or active jobs yet.
                                 </div>
                             ) : (
-                                incomingOffers.map((job) => (
-                                    <div
-                                        key={job.id}
-                                        className="bg-white border border-olive/15 rounded-2xl p-5 sm:p-6 shadow-sm space-y-4"
-                                    >
-                                        <div className="flex flex-wrap items-start justify-between gap-3">
-                                            <div>
-                                                <h3 className="font-serif font-semibold text-lg">
-                                                    {job.title}
-                                                </h3>
-                                                <p className="text-xs text-charcoal/65 mt-0.5">
-                                                    From {job.customerName} •{" "}
-                                                    {job.suburb}, {job.city}
-                                                </p>
+                                incomingOffers.map((job) => {
+                                    const badge = formatStatusBadge(job.status);
+                                    const canCancel =
+                                        job.status === "accepted" ||
+                                        job.status === "awaiting_confirmation";
+
+                                    return (
+                                        <div
+                                            key={job.id}
+                                            className="bg-white border border-olive/15 rounded-2xl p-5 sm:p-6 shadow-sm space-y-4"
+                                        >
+                                            <div className="flex flex-wrap items-start justify-between gap-3">
+                                                <div>
+                                                    <h3 className="font-serif font-semibold text-lg">
+                                                        {job.title}
+                                                    </h3>
+                                                    <p className="text-xs text-charcoal/65 mt-0.5">
+                                                        From {job.customerName}{" "}
+                                                        • {job.suburb},{" "}
+                                                        {job.city}
+                                                    </p>
+                                                </div>
+                                                <span
+                                                    className={`text-xs font-semibold uppercase px-3 py-1 rounded-full ${badge.cls}`}
+                                                >
+                                                    {badge.label}
+                                                </span>
                                             </div>
-                                            <span
-                                                className={`text-xs font-semibold uppercase px-3 py-1 rounded-full ${
-                                                    job.status === "completed"
-                                                        ? "bg-olive text-white"
-                                                        : job.status ===
-                                                            "accepted"
-                                                          ? "bg-sage text-olive"
-                                                          : job.status ===
-                                                              "declined"
-                                                            ? "bg-red-50 text-red-700"
-                                                            : "bg-[#C88A3B]/15 text-[#C88A3B]"
-                                                }`}
-                                            >
-                                                {job.status}
-                                            </span>
-                                        </div>
 
-                                        <JobProgressTracker
-                                            status={job.status}
-                                        />
+                                            <JobProgressTracker
+                                                status={job.status}
+                                            />
 
-                                        <p className="text-sm text-charcoal/80">
-                                            {job.description}
-                                        </p>
+                                            <p className="text-sm text-charcoal/80">
+                                                {job.description}
+                                            </p>
 
-                                        {job.mediaUrl && (
-                                            <div className="rounded-xl overflow-hidden border border-olive/15 bg-linen/50 max-w-md">
-                                                {job.mediaType === "video" ? (
-                                                    <video
-                                                        src={job.mediaUrl}
-                                                        controls
-                                                        className="w-full max-h-64 object-cover"
-                                                    />
-                                                ) : (
-                                                    <img
-                                                        src={job.mediaUrl}
-                                                        alt={job.title}
-                                                        className="w-full max-h-64 object-cover"
-                                                    />
+                                            {job.mediaUrl && (
+                                                <div className="rounded-xl overflow-hidden border border-olive/15 bg-linen/50 max-w-md">
+                                                    {job.mediaType ===
+                                                    "video" ? (
+                                                        <video
+                                                            src={job.mediaUrl}
+                                                            controls
+                                                            className="w-full max-h-64 object-cover"
+                                                        />
+                                                    ) : (
+                                                        <img
+                                                            src={job.mediaUrl}
+                                                            alt={job.title}
+                                                            className="w-full max-h-64 object-cover"
+                                                        />
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-olive/10">
+                                                <span className="text-sm font-semibold text-olive">
+                                                    Budget: R{job.budget ?? 0}
+                                                </span>
+
+                                                {job.status === "pending" && (
+                                                    <div className="flex gap-2">
+                                                        <button
+                                                            type="button"
+                                                            disabled={
+                                                                updatingId ===
+                                                                job.id
+                                                            }
+                                                            onClick={() =>
+                                                                handleStatusChange(
+                                                                    job.id,
+                                                                    "declined",
+                                                                )
+                                                            }
+                                                            className="min-h-[44px] px-4 rounded-xl border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold transition"
+                                                        >
+                                                            Decline
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            disabled={
+                                                                updatingId ===
+                                                                job.id
+                                                            }
+                                                            onClick={() =>
+                                                                handleStatusChange(
+                                                                    job.id,
+                                                                    "accepted",
+                                                                )
+                                                            }
+                                                            className="min-h-[44px] px-5 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
+                                                        >
+                                                            Accept Offer
+                                                        </button>
+                                                    </div>
+                                                )}
+
+                                                {job.status === "accepted" && (
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        {job.customerPhone && (
+                                                            <a
+                                                                href={toWhatsAppUrl(
+                                                                    job.customerPhone,
+                                                                    job.title,
+                                                                )}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-semibold transition"
+                                                            >
+                                                                WhatsApp{" "}
+                                                                {
+                                                                    job.customerName
+                                                                }
+                                                            </a>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            disabled={
+                                                                updatingId ===
+                                                                job.id
+                                                            }
+                                                            onClick={() =>
+                                                                handleArtisanMarkDone(
+                                                                    job.id,
+                                                                )
+                                                            }
+                                                            className="min-h-[44px] px-4 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition disabled:opacity-50"
+                                                        >
+                                                            {updatingId ===
+                                                            job.id
+                                                                ? "Sending..."
+                                                                : "Mark Work Done"}
+                                                        </button>
+                                                    </div>
+                                                )}
+
+                                                {job.status ===
+                                                    "awaiting_confirmation" && (
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        {job.customerPhone && (
+                                                            <a
+                                                                href={toWhatsAppUrl(
+                                                                    job.customerPhone,
+                                                                    job.title,
+                                                                )}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-semibold transition"
+                                                            >
+                                                                WhatsApp{" "}
+                                                                {
+                                                                    job.customerName
+                                                                }
+                                                            </a>
+                                                        )}
+                                                        <span className="text-xs font-medium text-[#9A631E]">
+                                                            Waiting for customer
+                                                            to confirm
+                                                        </span>
+                                                    </div>
+                                                )}
+
+                                                {job.status === "completed" && (
+                                                    <span className="text-xs font-semibold text-olive">
+                                                        {job.reviewRating
+                                                            ? `Customer rated: ★ ${job.reviewRating}/5`
+                                                            : "Verified Completed"}
+                                                    </span>
                                                 )}
                                             </div>
-                                        )}
 
-                                        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-olive/10">
-                                            <span className="text-sm font-semibold text-olive">
-                                                Budget: R{job.budget ?? 0}
-                                            </span>
-
-                                            {job.status === "pending" && (
-                                                <div className="flex gap-2">
-                                                    <button
-                                                        type="button"
-                                                        disabled={
-                                                            updatingId ===
-                                                            job.id
-                                                        }
-                                                        onClick={() =>
-                                                            handleStatusChange(
-                                                                job.id,
-                                                                "declined",
-                                                            )
-                                                        }
-                                                        className="min-h-[44px] px-4 rounded-xl border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold transition"
-                                                    >
-                                                        Decline
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={
-                                                            updatingId ===
-                                                            job.id
-                                                        }
-                                                        onClick={() =>
-                                                            handleStatusChange(
-                                                                job.id,
-                                                                "accepted",
-                                                            )
-                                                        }
-                                                        className="min-h-[44px] px-5 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
-                                                    >
-                                                        Accept Offer
-                                                    </button>
-                                                </div>
-                                            )}
-
-                                            {job.status === "accepted" && (
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    {job.customerPhone && (
-                                                        <a
-                                                            href={toWhatsAppUrl(
-                                                                job.customerPhone,
-                                                                job.title,
-                                                            )}
-                                                            target="_blank"
-                                                            rel="noopener noreferrer"
-                                                            className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-semibold transition"
+                                            {/* Cancel Option Even After Accepting */}
+                                            {canCancel && (
+                                                <div className="pt-1">
+                                                    {confirmCancelId !==
+                                                    job.id ? (
+                                                        <button
+                                                            type="button"
+                                                            disabled={
+                                                                updatingId ===
+                                                                job.id
+                                                            }
+                                                            onClick={() =>
+                                                                setConfirmCancelId(
+                                                                    job.id,
+                                                                )
+                                                            }
+                                                            className="text-xs font-semibold text-red-700 hover:underline"
                                                         >
-                                                            WhatsApp{" "}
-                                                            {job.customerName}
-                                                        </a>
+                                                            Didn&apos;t agree on
+                                                            terms? Cancel job
+                                                        </button>
+                                                    ) : (
+                                                        <div className="flex flex-wrap items-center gap-2 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5">
+                                                            <span className="text-xs text-red-800 font-medium">
+                                                                Cancel this job?
+                                                                This cannot be
+                                                                undone.
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                disabled={
+                                                                    updatingId ===
+                                                                    job.id
+                                                                }
+                                                                onClick={() =>
+                                                                    handleCancelJob(
+                                                                        job.id,
+                                                                    )
+                                                                }
+                                                                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition disabled:opacity-50"
+                                                            >
+                                                                {updatingId ===
+                                                                job.id
+                                                                    ? "Cancelling..."
+                                                                    : "Yes, Cancel"}
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setConfirmCancelId(
+                                                                        null,
+                                                                    )
+                                                                }
+                                                                className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-700 text-xs font-medium"
+                                                            >
+                                                                Keep Job
+                                                            </button>
+                                                        </div>
                                                     )}
-                                                    <button
-                                                        type="button"
-                                                        disabled={
-                                                            updatingId ===
-                                                            job.id
-                                                        }
-                                                        onClick={() =>
-                                                            handleCompleteJob(
-                                                                job.id,
-                                                            )
-                                                        }
-                                                        className="min-h-[44px] px-4 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition disabled:opacity-50"
-                                                    >
-                                                        {updatingId === job.id
-                                                            ? "Saving..."
-                                                            : "Mark Completed ✓"}
-                                                    </button>
                                                 </div>
-                                            )}
-
-                                            {job.status === "completed" && (
-                                                <span className="text-xs font-semibold text-olive">
-                                                    {job.reviewRating
-                                                        ? `Customer rated: ★ ${job.reviewRating}/5`
-                                                        : "Completed • Waiting for customer rating"}
-                                                </span>
                                             )}
                                         </div>
-                                    </div>
-                                ))
+                                    );
+                                })
                             )}
                         </section>
                     </div>
                 ) : (
-                    /* CUSTOMER VIEW: Tracker + WhatsApp + Star Rating Prompt */
+                    /* CUSTOMER VIEW */
                     <section className="space-y-4">
                         {sentOffers.length === 0 ? (
                             <div className="bg-white border border-olive/15 rounded-2xl p-8 text-center space-y-3">
@@ -596,6 +815,16 @@ export default function DashboardPage() {
                             sentOffers.map((job) => {
                                 const currentRating =
                                     selectedRatings[job.id] ?? 5;
+                                const badge = formatStatusBadge(job.status);
+                                const canConfirm =
+                                    job.status === "accepted" ||
+                                    job.status === "awaiting_confirmation";
+                                const canCancel =
+                                    job.status === "open" ||
+                                    job.status === "pending" ||
+                                    job.status === "accepted" ||
+                                    job.status === "awaiting_confirmation";
+
                                 return (
                                     <div
                                         key={job.id}
@@ -614,7 +843,7 @@ export default function DashboardPage() {
                                             </div>
 
                                             <div className="flex flex-wrap items-center gap-2">
-                                                {job.status === "accepted" &&
+                                                {canConfirm &&
                                                     job.artisanPhone && (
                                                         <a
                                                             href={toWhatsAppUrl(
@@ -631,20 +860,9 @@ export default function DashboardPage() {
                                                         </a>
                                                     )}
                                                 <span
-                                                    className={`text-xs font-semibold uppercase px-3 py-1 rounded-full ${
-                                                        job.status ===
-                                                        "completed"
-                                                            ? "bg-olive text-white"
-                                                            : job.status ===
-                                                                "accepted"
-                                                              ? "bg-sage text-olive"
-                                                              : job.status ===
-                                                                  "declined"
-                                                                ? "bg-red-50 text-red-700"
-                                                                : "bg-[#C88A3B]/15 text-[#C88A3B]"
-                                                    }`}
+                                                    className={`text-xs font-semibold uppercase px-3 py-1 rounded-full ${badge.cls}`}
                                                 >
-                                                    {job.status}
+                                                    {badge.label}
                                                 </span>
                                             </div>
                                         </div>
@@ -671,7 +889,111 @@ export default function DashboardPage() {
                                             </div>
                                         )}
 
-                                        {/* Star Rating Prompt when Artisan marks job Completed */}
+                                        {/* Customer Verification + Star Rating (Step 2 of Handshake) */}
+                                        {canConfirm && (
+                                            <div className="bg-linen/70 border border-olive/15 rounded-xl p-4 space-y-3">
+                                                <p className="text-xs font-semibold text-charcoal">
+                                                    {job.status ===
+                                                    "awaiting_confirmation"
+                                                        ? `${job.artisanName || "Your artisan"} marked this job finished. Confirm completion and rate their work:`
+                                                        : `Once ${job.artisanName || "your artisan"} finishes the job, confirm completion and rate below:`}
+                                                </p>
+
+                                                <div className="flex items-center gap-1.5">
+                                                    {[1, 2, 3, 4, 5].map(
+                                                        (star) => (
+                                                            <button
+                                                                key={star}
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setSelectedRatings(
+                                                                        (
+                                                                            prev,
+                                                                        ) => ({
+                                                                            ...prev,
+                                                                            [job.id]:
+                                                                                star,
+                                                                        }),
+                                                                    )
+                                                                }
+                                                                className={`text-2xl transition-transform hover:scale-110 ${
+                                                                    star <=
+                                                                    currentRating
+                                                                        ? "text-[#C88A3B]"
+                                                                        : "text-charcoal/25"
+                                                                }`}
+                                                                aria-label={`Rate ${star} stars`}
+                                                            >
+                                                                ★
+                                                            </button>
+                                                        ),
+                                                    )}
+                                                    <span className="text-xs font-medium text-charcoal/70 ml-2">
+                                                        {currentRating} / 5
+                                                    </span>
+                                                </div>
+
+                                                <input
+                                                    type="text"
+                                                    value={
+                                                        reviewComments[
+                                                            job.id
+                                                        ] || ""
+                                                    }
+                                                    onChange={(e) =>
+                                                        setReviewComments(
+                                                            (prev) => ({
+                                                                ...prev,
+                                                                [job.id]:
+                                                                    e.target
+                                                                        .value,
+                                                            }),
+                                                        )
+                                                    }
+                                                    placeholder="Optional short review (e.g. Fast and neat work!)"
+                                                    className="w-full min-h-[44px] rounded-xl border border-olive/20 bg-white px-3.5 text-xs focus:outline-none focus:ring-2 focus:ring-olive"
+                                                />
+
+                                                <div className="flex flex-wrap gap-2">
+                                                    <button
+                                                        type="button"
+                                                        disabled={
+                                                            updatingId ===
+                                                            job.id
+                                                        }
+                                                        onClick={() =>
+                                                            handleCustomerConfirm(
+                                                                job.id,
+                                                                true,
+                                                            )
+                                                        }
+                                                        className="min-h-[44px] px-4 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition disabled:opacity-50"
+                                                    >
+                                                        {updatingId === job.id
+                                                            ? "Saving..."
+                                                            : "Confirm Completed & Submit Rating"}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={
+                                                            updatingId ===
+                                                            job.id
+                                                        }
+                                                        onClick={() =>
+                                                            handleCustomerConfirm(
+                                                                job.id,
+                                                                false,
+                                                            )
+                                                        }
+                                                        className="min-h-[44px] px-3.5 rounded-xl border border-olive/25 bg-white hover:bg-sage/30 text-charcoal text-xs font-medium transition disabled:opacity-50"
+                                                    >
+                                                        Confirm Without Rating
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* Already Completed: Show Rating or Allow Late Rating */}
                                         {job.status === "completed" && (
                                             <div className="pt-3 border-t border-olive/10">
                                                 {job.reviewRating ? (
@@ -684,11 +1006,10 @@ export default function DashboardPage() {
                                                 ) : (
                                                     <div className="bg-linen/70 border border-olive/15 rounded-xl p-4 space-y-3">
                                                         <p className="text-xs font-semibold text-charcoal">
-                                                            Job completed! How
-                                                            did{" "}
+                                                            Want to rate{" "}
                                                             {job.artisanName ||
-                                                                "your artisan"}{" "}
-                                                            do?
+                                                                "your artisan"}
+                                                            ?
                                                         </p>
                                                         <div className="flex items-center gap-1.5">
                                                             {[
@@ -746,7 +1067,7 @@ export default function DashboardPage() {
                                                                         }),
                                                                     )
                                                                 }
-                                                                placeholder="Optional short review (e.g. Fast and neat work!)"
+                                                                placeholder="Optional short review..."
                                                                 className="flex-1 min-h-[44px] rounded-xl border border-olive/20 bg-white px-3.5 text-xs focus:outline-none focus:ring-2 focus:ring-olive"
                                                             />
                                                             <button
@@ -768,6 +1089,67 @@ export default function DashboardPage() {
                                                                     : "Submit Rating"}
                                                             </button>
                                                         </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {/* Cancel Option Even After Accepted */}
+                                        {canCancel && (
+                                            <div className="pt-1">
+                                                {confirmCancelId !== job.id ? (
+                                                    <button
+                                                        type="button"
+                                                        disabled={
+                                                            updatingId ===
+                                                            job.id
+                                                        }
+                                                        onClick={() =>
+                                                            setConfirmCancelId(
+                                                                job.id,
+                                                            )
+                                                        }
+                                                        className="text-xs font-semibold text-red-700 hover:underline"
+                                                    >
+                                                        Didn&apos;t agree or
+                                                        changed mind? Cancel job
+                                                    </button>
+                                                ) : (
+                                                    <div className="flex flex-wrap items-center gap-2 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5">
+                                                        <span className="text-xs text-red-800 font-medium">
+                                                            Cancel this job?
+                                                            This cannot be
+                                                            undone.
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            disabled={
+                                                                updatingId ===
+                                                                job.id
+                                                            }
+                                                            onClick={() =>
+                                                                handleCancelJob(
+                                                                    job.id,
+                                                                )
+                                                            }
+                                                            className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition disabled:opacity-50"
+                                                        >
+                                                            {updatingId ===
+                                                            job.id
+                                                                ? "Cancelling..."
+                                                                : "Yes, Cancel"}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setConfirmCancelId(
+                                                                    null,
+                                                                )
+                                                            }
+                                                            className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-700 text-xs font-medium"
+                                                        >
+                                                            Keep Job
+                                                        </button>
                                                     </div>
                                                 )}
                                             </div>
