@@ -752,13 +752,18 @@ export default function LoginPage() {
                         >
                             {loading ? (
                                 <span className="inline-flex items-center justify-center gap-2">
-                                    <span className="loading-spinner" aria-hidden="true" />
+                                    <span
+                                        className="loading-spinner"
+                                        aria-hidden="true"
+                                    />
                                     Please wait...
                                 </span>
                             ) : mode === "reset" ? (
-                                resetCooldown > 0
-                                    ? `Resend available in ${resetCooldown}s`
-                                    : "Send Reset Link"
+                                resetCooldown > 0 ? (
+                                    `Resend available in ${resetCooldown}s`
+                                ) : (
+                                    "Send Reset Link"
+                                )
                             ) : mode === "signup" ? (
                                 `Create ${role === "artisan" ? "Artisan" : "Customer"} Account`
                             ) : (
