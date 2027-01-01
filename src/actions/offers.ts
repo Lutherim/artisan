@@ -3,7 +3,7 @@
 import { adminAuth } from "@/lib/firebase-admin";
 import { db } from "@/db";
 import { jobs, users, artisanProfiles, reviews } from "@/db/schema";
-import { eq, and, or, desc, isNull, ilike, avg, count } from "drizzle-orm";
+import { eq, and, or, ne, desc, isNull, ilike, avg, count } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { sendNotificationEmail } from "@/lib/email";
 import { ALLOWED_TRADES, isSmallJobTrade } from "@/lib/trades";
@@ -138,19 +138,27 @@ export async function getUserRole(idToken: string) {
             .where(eq(artisanProfiles.userId, decoded.uid))
             .limit(1),
         db
-            .select({ name: users.name, city: users.city })
+            .select({
+                name: users.name,
+                city: users.city,
+                suburb: users.suburb,
+                avatarUrl: users.avatarUrl,
+            })
             .from(users)
             .where(eq(users.id, decoded.uid))
             .limit(1),
     ]);
 
     return {
+        uid: decoded.uid,
         isArtisan: artisan.length > 0,
         isBusiness: artisan[0]?.isBusiness ?? false,
         businessName: artisan[0]?.businessName || null,
         defaultTeamSize: artisan[0]?.defaultTeamSize ?? 1,
         name: userRecord[0]?.name || null,
         city: userRecord[0]?.city || null,
+        suburb: userRecord[0]?.suburb || null,
+        avatarUrl: userRecord[0]?.avatarUrl || null,
     };
 }
 
@@ -158,8 +166,11 @@ export async function sendDirectOffer(input: DirectOfferInput) {
     const decoded = await adminAuth.verifyIdToken(input.idToken);
     const customerId = decoded.uid;
 
+    // Hard guard: an artisan can never employ themselves
     if (customerId === input.artisanId) {
-        throw new Error("You cannot send a job offer to yourself.");
+        throw new Error(
+            "You cannot employ yourself or send an offer to your own profile.",
+        );
     }
     if (!input.title.trim() || input.title.trim().length > 120) {
         throw new Error("Enter a job title between 1 and 120 characters.");
@@ -187,11 +198,16 @@ export async function sendDirectOffer(input: DirectOfferInput) {
     }
     validateMediaUrl(input.mediaUrl);
 
-    const [customer, artisanProfile] = await Promise.all([
+    const [customer, senderIsArtisan, artisanProfile] = await Promise.all([
         db
             .select({ role: users.role })
             .from(users)
             .where(eq(users.id, customerId))
+            .limit(1),
+        db
+            .select({ userId: artisanProfiles.userId })
+            .from(artisanProfiles)
+            .where(eq(artisanProfiles.userId, customerId))
             .limit(1),
         db
             .select({
@@ -203,8 +219,14 @@ export async function sendDirectOffer(input: DirectOfferInput) {
             .limit(1),
     ]);
 
-    if (!customer[0] || customer[0].role !== "customer") {
-        throw new Error("Only customer accounts can send direct job offers.");
+    if (
+        !customer[0] ||
+        customer[0].role !== "customer" ||
+        senderIsArtisan.length > 0
+    ) {
+        throw new Error(
+            "Only customer accounts can send direct job offers. Artisans and businesses cannot employ themselves.",
+        );
     }
     if (!artisanProfile[0]) {
         throw new Error("This artisan profile is no longer available.");
@@ -277,13 +299,24 @@ export async function createPublicJob(input: PublicJobInput) {
     }
     validateMediaUrl(input.mediaUrl);
 
-    const customer = await db
-        .select({ role: users.role })
-        .from(users)
-        .where(eq(users.id, customerId))
-        .limit(1);
+    const [customer, senderIsArtisan] = await Promise.all([
+        db
+            .select({ role: users.role })
+            .from(users)
+            .where(eq(users.id, customerId))
+            .limit(1),
+        db
+            .select({ userId: artisanProfiles.userId })
+            .from(artisanProfiles)
+            .where(eq(artisanProfiles.userId, customerId))
+            .limit(1),
+    ]);
 
-    if (!customer[0] || customer[0].role !== "customer") {
+    if (
+        !customer[0] ||
+        customer[0].role !== "customer" ||
+        senderIsArtisan.length > 0
+    ) {
         throw new Error("Only customer accounts can post public jobs.");
     }
 
@@ -311,11 +344,8 @@ export async function getDashboardOffers(idToken: string) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
 
-    // Mark viewer active whenever they load or refresh the dashboard
-    await db
-        .update(users)
-        .set({ lastSeenAt: new Date() })
-        .where(eq(users.id, uid));
+    const now = new Date();
+    await db.update(users).set({ lastSeenAt: now }).where(eq(users.id, uid));
 
     const customerUser = alias(users, "customer_user");
     const artisanUser = alias(users, "artisan_user");
@@ -324,22 +354,37 @@ export async function getDashboardOffers(idToken: string) {
         "assigned_artisan_profile",
     );
 
-    const artisanCheck = await db
-        .select({
-            trade: artisanProfiles.trade,
-            city: artisanProfiles.city,
-            avgRating: artisanProfiles.avgRating,
-            completedJobs: artisanProfiles.completedJobs,
-            isBusiness: artisanProfiles.isBusiness,
-            businessName: artisanProfiles.businessName,
-            defaultTeamSize: artisanProfiles.defaultTeamSize,
-        })
-        .from(artisanProfiles)
-        .where(eq(artisanProfiles.userId, uid))
-        .limit(1);
+    const [currentUserRows, artisanCheck] = await Promise.all([
+        db
+            .select({
+                name: users.name,
+                avatarUrl: users.avatarUrl,
+                lastSeenAt: users.lastSeenAt,
+                city: users.city,
+                suburb: users.suburb,
+            })
+            .from(users)
+            .where(eq(users.id, uid))
+            .limit(1),
+        db
+            .select({
+                trade: artisanProfiles.trade,
+                city: artisanProfiles.city,
+                suburb: artisanProfiles.suburb,
+                avgRating: artisanProfiles.avgRating,
+                completedJobs: artisanProfiles.completedJobs,
+                isBusiness: artisanProfiles.isBusiness,
+                businessName: artisanProfiles.businessName,
+                defaultTeamSize: artisanProfiles.defaultTeamSize,
+            })
+            .from(artisanProfiles)
+            .where(eq(artisanProfiles.userId, uid))
+            .limit(1),
+    ]);
 
     const isArtisan = artisanCheck.length > 0;
-    const artisanCity = artisanCheck[0]?.city || null;
+    const artisanCity =
+        artisanCheck[0]?.city || currentUserRows[0]?.city || null;
 
     let totalReviews = 0;
     if (isArtisan) {
@@ -380,6 +425,7 @@ export async function getDashboardOffers(idToken: string) {
         reviewRating: reviews.rating,
     };
 
+    // Always return ALL direct requests assigned to the artisan (never hidden by city spelling)
     const myJobs = await db
         .select(jobSelection)
         .from(jobs)
@@ -390,22 +436,14 @@ export async function getDashboardOffers(idToken: string) {
             eq(jobs.assignedArtisanId, assignedArtisanProfile.userId),
         )
         .leftJoin(reviews, eq(reviews.jobId, jobs.id))
-        .where(
-            isArtisan && artisanCity
-                ? or(
-                      and(
-                          eq(jobs.assignedArtisanId, uid),
-                          ilike(jobs.city, artisanCity),
-                      ),
-                      eq(jobs.customerId, uid),
-                  )
-                : or(eq(jobs.assignedArtisanId, uid), eq(jobs.customerId, uid)),
-        )
+        .where(or(eq(jobs.assignedArtisanId, uid), eq(jobs.customerId, uid)))
         .orderBy(desc(jobs.id));
 
     let openJobs: typeof myJobs = [];
-    if (isArtisan && artisanCity) {
-        openJobs = await db
+    let otherOpenJobs: typeof myJobs = [];
+
+    if (isArtisan) {
+        const allAvailableOpenJobs = await db
             .select(jobSelection)
             .from(jobs)
             .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
@@ -419,10 +457,30 @@ export async function getDashboardOffers(idToken: string) {
                 and(
                     eq(jobs.status, "open"),
                     isNull(jobs.assignedArtisanId),
-                    ilike(jobs.city, artisanCity),
+                    ne(jobs.customerId, uid),
                 ),
             )
-            .orderBy(desc(jobs.id));
+            .orderBy(desc(jobs.id))
+            .limit(40);
+
+        const cityNeedle = (artisanCity || "").trim().toLowerCase();
+        if (cityNeedle) {
+            for (const j of allAvailableOpenJobs) {
+                const jobCity = j.city.trim().toLowerCase();
+                const jobSuburb = j.suburb.trim().toLowerCase();
+                if (
+                    jobCity.includes(cityNeedle) ||
+                    cityNeedle.includes(jobCity) ||
+                    jobSuburb.includes(cityNeedle)
+                ) {
+                    openJobs.push(j);
+                } else {
+                    otherOpenJobs.push(j);
+                }
+            }
+        } else {
+            openJobs = allAvailableOpenJobs;
+        }
     }
 
     return {
@@ -433,6 +491,13 @@ export async function getDashboardOffers(idToken: string) {
         artisanDefaultTeamSize: artisanCheck[0]?.defaultTeamSize ?? 1,
         artisanTrade: artisanCheck[0]?.trade || null,
         artisanCity,
+        currentUser: {
+            name: currentUserRows[0]?.name || "User",
+            avatarUrl: currentUserRows[0]?.avatarUrl || null,
+            lastSeenAt: currentUserRows[0]?.lastSeenAt ?? now,
+            city: currentUserRows[0]?.city || artisanCity || "",
+            suburb: currentUserRows[0]?.suburb || artisanCheck[0]?.suburb || "",
+        },
         artisanStats: {
             avgRating: artisanCheck[0]?.avgRating ?? 0,
             completedJobs: artisanCheck[0]?.completedJobs ?? 0,
@@ -440,6 +505,7 @@ export async function getDashboardOffers(idToken: string) {
         },
         jobs: myJobs,
         openJobs,
+        otherOpenJobs,
     };
 }
 
@@ -474,6 +540,7 @@ export async function updateOfferStatus(
             and(
                 eq(jobs.id, jobId),
                 eq(jobs.assignedArtisanId, uid),
+                ne(jobs.customerId, uid),
                 eq(jobs.status, "pending"),
             ),
         )
@@ -532,6 +599,7 @@ export async function claimOpenJob(
     const { additionalPeopleCount, crewNotes, crewEmailText } =
         normalizeCrewInput(crew);
 
+    // Hard guard: ne(jobs.customerId, uid) ensures an artisan can never claim their own job
     const updated = await db
         .update(jobs)
         .set({
@@ -545,13 +613,14 @@ export async function claimOpenJob(
                 eq(jobs.id, jobId),
                 eq(jobs.status, "open"),
                 isNull(jobs.assignedArtisanId),
+                ne(jobs.customerId, uid),
             ),
         )
         .returning({ title: jobs.title, customerId: jobs.customerId });
 
     if (updated.length === 0) {
         throw new Error(
-            "This job has already been accepted by another artisan.",
+            "This job is no longer available or belongs to your own account.",
         );
     }
 
@@ -638,8 +707,8 @@ export async function confirmJobCompletionAndRate(input: {
     if (job.status !== "accepted" && job.status !== "awaiting_confirmation") {
         throw new Error("This job cannot be confirmed in its current state.");
     }
-    if (!job.assignedArtisanId) {
-        throw new Error("No artisan is assigned to this job.");
+    if (!job.assignedArtisanId || job.assignedArtisanId === customerId) {
+        throw new Error("No valid artisan is assigned to this job.");
     }
 
     await db
@@ -724,7 +793,12 @@ export async function submitJobReview(
         .where(and(eq(jobs.id, jobId), eq(jobs.customerId, customerId)))
         .limit(1);
 
-    if (!job || job.status !== "completed" || !job.assignedArtisanId) {
+    if (
+        !job ||
+        job.status !== "completed" ||
+        !job.assignedArtisanId ||
+        job.assignedArtisanId === customerId
+    ) {
         throw new Error("You can only rate a completed job.");
     }
 

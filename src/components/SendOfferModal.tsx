@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { onAuthStateChanged, User } from "firebase/auth";
 import { auth } from "@/lib/firebase";
-import { sendDirectOffer } from "@/actions/offers";
+import { getUserRole, sendDirectOffer } from "@/actions/offers";
 import { uploadJobMedia } from "@/lib/upload";
+import { SMALL_JOB_CATEGORIES, isSmallJobTrade } from "@/lib/trades";
 import LoadingButton from "@/components/LoadingButton";
 
 interface SendOfferModalProps {
@@ -22,7 +24,14 @@ export default function SendOfferModal({
     defaultCity,
     defaultSuburb,
 }: SendOfferModalProps) {
+    const [currentUser, setCurrentUser] = useState<User | null>(null);
+    const [viewerIsArtisan, setViewerIsArtisan] = useState(false);
+
     const [open, setOpen] = useState(false);
+    const [jobType, setJobType] = useState<"standard" | "small">(
+        isSmallJobTrade(artisanTrade) ? "small" : "standard",
+    );
+    const [selectedTrade, setSelectedTrade] = useState(artisanTrade);
     const [title, setTitle] = useState("");
     const [description, setDescription] = useState("");
     const [budget, setBudget] = useState("");
@@ -33,6 +42,24 @@ export default function SendOfferModal({
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [success, setSuccess] = useState(false);
+
+    useEffect(() => {
+        const unsubscribe = onAuthStateChanged(auth, async (user) => {
+            setCurrentUser(user);
+            if (!user) {
+                setViewerIsArtisan(false);
+                return;
+            }
+            try {
+                const token = await user.getIdToken();
+                const role = await getUserRole(token);
+                setViewerIsArtisan(role.isArtisan);
+            } catch {
+                setViewerIsArtisan(false);
+            }
+        });
+        return () => unsubscribe();
+    }, []);
 
     useEffect(() => {
         if (!open) return;
@@ -48,13 +75,30 @@ export default function SendOfferModal({
         };
     }, [open, loading]);
 
+    function handleJobTypeSwitch(nextType: "standard" | "small") {
+        setJobType(nextType);
+        if (nextType === "small") {
+            setSelectedTrade(
+                isSmallJobTrade(selectedTrade)
+                    ? selectedTrade
+                    : SMALL_JOB_CATEGORIES[0],
+            );
+        } else {
+            setSelectedTrade(artisanTrade);
+        }
+    }
+
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
         setError(null);
 
-        const currentUser = auth.currentUser;
-        if (!currentUser) {
+        const activeUser = auth.currentUser;
+        if (!activeUser) {
             setError("Please sign in first to send a direct offer.");
+            return;
+        }
+        if (activeUser.uid === artisanId) {
+            setError("You cannot employ yourself.");
             return;
         }
 
@@ -74,11 +118,12 @@ export default function SendOfferModal({
                 mediaType = uploaded.type;
             }
 
-            const idToken = await currentUser.getIdToken();
+            const idToken = await activeUser.getIdToken();
             await sendDirectOffer({
                 idToken,
                 artisanId,
-                trade: artisanTrade,
+                trade: selectedTrade,
+                isSmallJob: jobType === "small",
                 title,
                 description,
                 budget: Number(budget) || 0,
@@ -104,6 +149,27 @@ export default function SendOfferModal({
         }
     }
 
+    // Block artisan from hiring themselves on their own profile
+    if (currentUser?.uid === artisanId) {
+        return (
+            <Link
+                href="/profile"
+                className="inline-flex items-center justify-center w-full sm:w-auto border border-olive/30 bg-sage/60 hover:bg-sage text-olive font-semibold px-5 py-3 rounded-xl text-sm transition"
+            >
+                Edit Your Public Profile
+            </Link>
+        );
+    }
+
+    // Artisan viewing another artisan
+    if (currentUser && viewerIsArtisan) {
+        return (
+            <span className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-linen border border-olive/15 text-xs font-medium text-charcoal/70">
+                Customer account required to hire
+            </span>
+        );
+    }
+
     return (
         <>
             <button
@@ -122,7 +188,9 @@ export default function SendOfferModal({
                 <div
                     className="fixed inset-0 z-50 flex items-center justify-center bg-charcoal/55 p-4 backdrop-blur-sm"
                     onMouseDown={(event) => {
-                        if (event.target === event.currentTarget && !loading) setOpen(false);
+                        if (event.target === event.currentTarget && !loading) {
+                            setOpen(false);
+                        }
                     }}
                 >
                     <div
@@ -133,7 +201,10 @@ export default function SendOfferModal({
                     >
                         <div className="flex items-start justify-between">
                             <div>
-                                <h2 id="send-offer-title" className="text-lg font-bold text-charcoal">
+                                <h2
+                                    id="send-offer-title"
+                                    className="text-lg font-bold text-charcoal"
+                                >
                                     Send Offer to {artisanName}
                                 </h2>
                                 <p className="text-xs text-charcoal/65 mt-0.5">
@@ -168,7 +239,11 @@ export default function SendOfferModal({
                                 </button>
                             </div>
                         ) : (
-                            <form onSubmit={handleSubmit} className="form-enter space-y-4" aria-busy={loading}>
+                            <form
+                                onSubmit={handleSubmit}
+                                className="form-enter space-y-4"
+                                aria-busy={loading}
+                            >
                                 {error && (
                                     <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg px-3.5 py-2.5">
                                         {error}{" "}
@@ -183,6 +258,56 @@ export default function SendOfferModal({
                                     </div>
                                 )}
 
+                                <div className="space-y-2">
+                                    <label className="block text-xs font-medium text-charcoal/80">
+                                        Job Size
+                                    </label>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                handleJobTypeSwitch("standard")
+                                            }
+                                            className={`py-2 px-3 rounded-lg border text-xs font-semibold transition ${
+                                                jobType === "standard"
+                                                    ? "border-olive bg-sage text-olive"
+                                                    : "border-olive/20 text-charcoal/70 hover:bg-linen"
+                                            }`}
+                                        >
+                                            Standard ({artisanTrade})
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                handleJobTypeSwitch("small")
+                                            }
+                                            className={`py-2 px-3 rounded-lg border text-xs font-semibold transition ${
+                                                jobType === "small"
+                                                    ? "border-olive bg-sage text-olive"
+                                                    : "border-olive/20 text-charcoal/70 hover:bg-linen"
+                                            }`}
+                                        >
+                                            Small Quick Fix
+                                        </button>
+                                    </div>
+
+                                    {jobType === "small" && (
+                                        <select
+                                            value={selectedTrade}
+                                            onChange={(e) =>
+                                                setSelectedTrade(e.target.value)
+                                            }
+                                            className="w-full rounded-lg border border-olive/20 bg-linen/40 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-olive"
+                                        >
+                                            {SMALL_JOB_CATEGORIES.map((cat) => (
+                                                <option key={cat} value={cat}>
+                                                    {cat}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+                                </div>
+
                                 <div>
                                     <label className="block text-xs font-medium text-charcoal/80 mb-1">
                                         Job Title
@@ -194,7 +319,11 @@ export default function SendOfferModal({
                                         onChange={(e) =>
                                             setTitle(e.target.value)
                                         }
-                                        placeholder="e.g. Fix leaking kitchen pipe"
+                                        placeholder={
+                                            jobType === "small"
+                                                ? "e.g. Unblock kitchen sink drain"
+                                                : "e.g. Fix leaking kitchen pipe"
+                                        }
                                         className="w-full rounded-lg border border-olive/20 bg-linen/40 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-olive"
                                     />
                                 </div>
@@ -244,7 +373,7 @@ export default function SendOfferModal({
                                         onChange={(e) =>
                                             setBudget(e.target.value)
                                         }
-                                        placeholder="e.g. 850"
+                                        placeholder="e.g. 450"
                                         className="w-full rounded-lg border border-olive/20 bg-linen/40 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-olive"
                                     />
                                 </div>
@@ -290,7 +419,11 @@ export default function SendOfferModal({
                                     </button>
                                     <LoadingButton
                                         loading={loading}
-                                        loadingText={mediaFile ? "Uploading and sending..." : "Sending offer..."}
+                                        loadingText={
+                                            mediaFile
+                                                ? "Uploading and sending..."
+                                                : "Sending offer..."
+                                        }
                                         className="min-h-10 px-5 py-2 rounded-lg bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
                                     >
                                         Send Offer

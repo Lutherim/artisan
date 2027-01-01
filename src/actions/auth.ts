@@ -3,6 +3,7 @@
 import { adminAuth } from "@/lib/firebase-admin";
 import { db } from "@/db";
 import { users, artisanProfiles } from "@/db/schema";
+import { eq } from "drizzle-orm";
 
 interface SyncUserInput {
     idToken: string;
@@ -37,6 +38,7 @@ export async function syncUserToNeon(input: SyncUserInput) {
             role: input.role,
             city: input.city,
             suburb: input.suburb,
+            lastSeenAt: new Date(),
         })
         .onConflictDoUpdate({
             target: users.id,
@@ -45,6 +47,7 @@ export async function syncUserToNeon(input: SyncUserInput) {
                 phone: input.phone?.trim() || null,
                 city: input.city,
                 suburb: input.suburb,
+                lastSeenAt: new Date(),
             },
         });
 
@@ -75,4 +78,17 @@ export async function syncUserToNeon(input: SyncUserInput) {
     }
 
     return { success: true, uid };
+}
+
+export async function updateUserPresence(idToken: string) {
+    try {
+        const decoded = await adminAuth.verifyIdToken(idToken);
+        await db
+            .update(users)
+            .set({ lastSeenAt: new Date() })
+            .where(eq(users.id, decoded.uid));
+        return { success: true };
+    } catch {
+        return { success: false };
+    }
 }
