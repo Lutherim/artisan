@@ -311,6 +311,12 @@ export async function getDashboardOffers(idToken: string) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
 
+    // Mark viewer active whenever they load or refresh the dashboard
+    await db
+        .update(users)
+        .set({ lastSeenAt: new Date() })
+        .where(eq(users.id, uid));
+
     const customerUser = alias(users, "customer_user");
     const artisanUser = alias(users, "artisan_user");
     const assignedArtisanProfile = alias(
@@ -344,31 +350,38 @@ export async function getDashboardOffers(idToken: string) {
         totalReviews = Number(reviewCountRow?.total ?? 0);
     }
 
+    const jobSelection = {
+        id: jobs.id,
+        title: jobs.title,
+        description: jobs.description,
+        trade: jobs.trade,
+        isSmallJob: jobs.isSmallJob,
+        budget: jobs.budget,
+        city: jobs.city,
+        suburb: jobs.suburb,
+        status: jobs.status,
+        mediaUrl: jobs.mediaUrl,
+        mediaType: jobs.mediaType,
+        additionalPeopleCount: jobs.additionalPeopleCount,
+        crewNotes: jobs.crewNotes,
+        customerId: jobs.customerId,
+        assignedArtisanId: jobs.assignedArtisanId,
+        customerName: customerUser.name,
+        customerEmail: customerUser.email,
+        customerPhone: customerUser.phone,
+        customerAvatarUrl: customerUser.avatarUrl,
+        customerLastSeenAt: customerUser.lastSeenAt,
+        artisanName: artisanUser.name,
+        artisanPhone: artisanUser.phone,
+        artisanAvatarUrl: artisanUser.avatarUrl,
+        artisanLastSeenAt: artisanUser.lastSeenAt,
+        artisanIsBusiness: assignedArtisanProfile.isBusiness,
+        artisanBusinessName: assignedArtisanProfile.businessName,
+        reviewRating: reviews.rating,
+    };
+
     const myJobs = await db
-        .select({
-            id: jobs.id,
-            title: jobs.title,
-            description: jobs.description,
-            trade: jobs.trade,
-            isSmallJob: jobs.isSmallJob,
-            budget: jobs.budget,
-            city: jobs.city,
-            suburb: jobs.suburb,
-            status: jobs.status,
-            mediaUrl: jobs.mediaUrl,
-            mediaType: jobs.mediaType,
-            additionalPeopleCount: jobs.additionalPeopleCount,
-            crewNotes: jobs.crewNotes,
-            customerId: jobs.customerId,
-            assignedArtisanId: jobs.assignedArtisanId,
-            customerName: customerUser.name,
-            customerEmail: customerUser.email,
-            customerPhone: customerUser.phone,
-            artisanName: artisanUser.name,
-            artisanPhone: artisanUser.phone,
-            artisanBusinessName: assignedArtisanProfile.businessName,
-            reviewRating: reviews.rating,
-        })
+        .select(jobSelection)
         .from(jobs)
         .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
         .leftJoin(artisanUser, eq(jobs.assignedArtisanId, artisanUser.id))
@@ -393,30 +406,7 @@ export async function getDashboardOffers(idToken: string) {
     let openJobs: typeof myJobs = [];
     if (isArtisan && artisanCity) {
         openJobs = await db
-            .select({
-                id: jobs.id,
-                title: jobs.title,
-                description: jobs.description,
-                trade: jobs.trade,
-                isSmallJob: jobs.isSmallJob,
-                budget: jobs.budget,
-                city: jobs.city,
-                suburb: jobs.suburb,
-                status: jobs.status,
-                mediaUrl: jobs.mediaUrl,
-                mediaType: jobs.mediaType,
-                additionalPeopleCount: jobs.additionalPeopleCount,
-                crewNotes: jobs.crewNotes,
-                customerId: jobs.customerId,
-                assignedArtisanId: jobs.assignedArtisanId,
-                customerName: customerUser.name,
-                customerEmail: customerUser.email,
-                customerPhone: customerUser.phone,
-                artisanName: artisanUser.name,
-                artisanPhone: artisanUser.phone,
-                artisanBusinessName: assignedArtisanProfile.businessName,
-                reviewRating: reviews.rating,
-            })
+            .select(jobSelection)
             .from(jobs)
             .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
             .leftJoin(artisanUser, eq(jobs.assignedArtisanId, artisanUser.id))
@@ -584,9 +574,6 @@ export async function claimOpenJob(
     return { success: true, additionalPeopleCount, crewNotes };
 }
 
-/**
- * Step 1 of completion: Artisan marks work done -> awaits customer verification.
- */
 export async function requestJobCompletion(idToken: string, jobId: JobId) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
@@ -626,9 +613,6 @@ export async function requestJobCompletion(idToken: string, jobId: JobId) {
     return { success: true, status: "awaiting_confirmation" as const };
 }
 
-/**
- * Step 2 of completion: Customer confirms the job is really done & optionally rates 1-5.
- */
 export async function confirmJobCompletionAndRate(input: {
     idToken: string;
     jobId: JobId;
@@ -713,9 +697,6 @@ export async function confirmJobCompletionAndRate(input: {
     return { success: true, status: "completed" as const, stats };
 }
 
-/**
- * Allows a customer to rate a completed job later if they skipped rating on confirmation.
- */
 export async function submitJobReview(
     idToken: string,
     jobId: JobId,
@@ -769,10 +750,6 @@ export async function submitJobReview(
     return { success: true, avgRating: stats.avgRating };
 }
 
-/**
- * Allows either the customer or assigned artisan to cancel if they don't agree,
- * even after an offer has been accepted.
- */
 export async function cancelJob(idToken: string, jobId: JobId) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;

@@ -14,27 +14,53 @@ import { auth } from "@/lib/firebase";
 import { syncUserToNeon } from "@/actions/auth";
 import { getUserRole } from "@/actions/offers";
 import { cleanPhone, REGEX } from "@/lib/validation";
-
-const TRADES = [
-    "Plumber",
-    "Electrician",
-    "Builder",
-    "Carpenter",
-    "Roofer",
-    "Tiler",
-    "Painter",
-    "Cabinet Installer",
-    "Paver",
-    "General Handyman",
-];
+import { STANDARD_TRADES, SMALL_JOB_CATEGORIES } from "@/lib/trades";
 
 const ACCOUNT_FLAG_KEY = "skillfinder_has_account";
 const RESET_COOLDOWN_KEY = "skillfinder_reset_until";
 const RESET_COOLDOWN_SECONDS = 60;
 
+type AccountType = "customer" | "artisan" | "business";
+
 type FieldErrors = Partial<
-    Record<"name" | "phone" | "city" | "suburb" | "email" | "password", string>
+    Record<
+        | "name"
+        | "businessName"
+        | "phone"
+        | "city"
+        | "suburb"
+        | "email"
+        | "password",
+        string
+    >
 >;
+
+function GoogleIcon() {
+    return (
+        <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            className="w-5 h-5 shrink-0"
+        >
+            <path
+                fill="#4285F4"
+                d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65Z"
+            />
+            <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24Z"
+            />
+            <path
+                fill="#FBBC05"
+                d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.57.38-2.29v-3.1H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.1Z"
+            />
+            <path
+                fill="#EA4335"
+                d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1c.95-2.84 3.6-4.95 6.72-4.95Z"
+            />
+        </svg>
+    );
+}
 
 function generateStrongPassword() {
     const words = ["Skill", "Craft", "Build", "Fix", "Trade", "Work", "Pro"];
@@ -49,15 +75,18 @@ function generateStrongPassword() {
 export default function LoginPage() {
     const router = useRouter();
     const [mode, setMode] = useState<"signin" | "signup" | "reset">("signup");
-    const [role, setRole] = useState<"customer" | "artisan">("customer");
+    const [accountType, setAccountType] = useState<AccountType>("customer");
 
     const [name, setName] = useState("");
+    const [businessName, setBusinessName] = useState("");
+    const [registrationNumber, setRegistrationNumber] = useState("");
+    const [teamSize, setTeamSize] = useState(2);
     const [phone, setPhone] = useState("");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [city, setCity] = useState("");
     const [suburb, setSuburb] = useState("");
-    const [trade, setTrade] = useState(TRADES[0]);
+    const [trade, setTrade] = useState<string>(STANDARD_TRADES[0]);
 
     const [showPassword, setShowPassword] = useState(false);
     const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -67,7 +96,9 @@ export default function LoginPage() {
     const [resetMessage, setResetMessage] = useState<string | null>(null);
     const [resetCooldown, setResetCooldown] = useState(0);
 
-    // Check if user already has an account & restore any active reset cooldown
+    const isProvider = accountType === "artisan" || accountType === "business";
+    const isBusiness = accountType === "business";
+
     useEffect(() => {
         try {
             if (localStorage.getItem(ACCOUNT_FLAG_KEY) === "true") {
@@ -85,7 +116,6 @@ export default function LoginPage() {
         }
     }, []);
 
-    // Countdown timer for Forgot Password anti-spam cooldown
     useEffect(() => {
         if (resetCooldown <= 0) return;
         const timer = setInterval(() => {
@@ -110,6 +140,11 @@ export default function LoginPage() {
             case "name":
                 if (!REGEX.name.test(value.trim())) {
                     return "Enter a valid full name (letters only, 2–60 characters).";
+                }
+                return undefined;
+            case "businessName":
+                if (value.trim().length < 2 || value.trim().length > 100) {
+                    return "Enter your business name (2–100 characters).";
                 }
                 return undefined;
             case "phone":
@@ -163,6 +198,12 @@ export default function LoginPage() {
         setFieldErrors({});
     }
 
+    function handleAccountTypeChange(nextType: AccountType) {
+        setAccountType(nextType);
+        clearFieldError("businessName");
+        setError(null);
+    }
+
     function handleSuggestPassword() {
         const suggested = generateStrongPassword();
         setPassword(suggested);
@@ -170,12 +211,15 @@ export default function LoginPage() {
         clearFieldError("password");
     }
 
-    function redirectAfterAuth(isArtisan: boolean, userCity: string | null) {
+    function redirectAfterAuth(
+        isArtisanUser: boolean,
+        userCity: string | null,
+    ) {
         try {
             localStorage.setItem(ACCOUNT_FLAG_KEY, "true");
             localStorage.setItem(
                 "skillfinder_user_role",
-                isArtisan ? "artisan" : "customer",
+                isArtisanUser ? "artisan" : "customer",
             );
             if (userCity) {
                 localStorage.setItem("skillfinder_user_city", userCity);
@@ -184,7 +228,7 @@ export default function LoginPage() {
             // Ignore storage restrictions
         }
 
-        if (isArtisan) {
+        if (isArtisanUser) {
             router.push("/dashboard");
         } else if (userCity) {
             router.push(`/?city=${encodeURIComponent(userCity)}`);
@@ -198,7 +242,6 @@ export default function LoginPage() {
         setError(null);
         setResetMessage(null);
 
-        // 1. FORGOT PASSWORD MODE (with 60s anti-spam cooldown)
         if (mode === "reset") {
             if (resetCooldown > 0) {
                 setError(
@@ -237,7 +280,6 @@ export default function LoginPage() {
             return;
         }
 
-        // 2. SIGN IN / SIGN UP VALIDATION
         const errors: FieldErrors = {};
         if (mode === "signup") {
             const nameErr = validateField("name", name);
@@ -248,6 +290,10 @@ export default function LoginPage() {
             if (phoneErr) errors.phone = phoneErr;
             if (cityErr) errors.city = cityErr;
             if (suburbErr) errors.suburb = suburbErr;
+            if (isBusiness) {
+                const bizErr = validateField("businessName", businessName);
+                if (bizErr) errors.businessName = bizErr;
+            }
         }
 
         const emailErr = validateField("email", email);
@@ -280,20 +326,29 @@ export default function LoginPage() {
                 email.trim(),
                 password,
             );
-            await updateProfile(credential.user, { displayName: name.trim() });
+            await updateProfile(credential.user, {
+                displayName: isBusiness ? businessName.trim() : name.trim(),
+            });
             const idToken = await credential.user.getIdToken();
 
             await syncUserToNeon({
                 idToken,
                 name: name.trim(),
                 phone: cleanPhone(phone),
-                role,
+                role: isProvider ? "artisan" : "customer",
                 city: city.trim(),
                 suburb: suburb.trim(),
-                trade: role === "artisan" ? trade : undefined,
+                trade: isProvider ? trade : undefined,
+                isBusiness,
+                businessName: isBusiness ? businessName.trim() : undefined,
+                registrationNumber:
+                    isBusiness && registrationNumber.trim()
+                        ? registrationNumber.trim()
+                        : undefined,
+                defaultTeamSize: isBusiness ? teamSize : 1,
             });
 
-            redirectAfterAuth(role === "artisan", city.trim());
+            redirectAfterAuth(isProvider, city.trim());
         } catch (err: unknown) {
             const message =
                 err instanceof Error ? err.message : "Something went wrong.";
@@ -324,10 +379,18 @@ export default function LoginPage() {
             if (phoneErr) errors.phone = phoneErr;
             if (cityErr) errors.city = cityErr;
             if (suburbErr) errors.suburb = suburbErr;
+            if (isBusiness) {
+                const bizErr = validateField("businessName", businessName);
+                if (bizErr) errors.businessName = bizErr;
+            }
 
             if (Object.keys(errors).length > 0) {
                 setFieldErrors(errors);
-                setError("Fill in your phone number, city, and suburb first.");
+                setError(
+                    isBusiness
+                        ? "Fill in your business name, phone number, city, and suburb first."
+                        : "Fill in your phone number, city, and suburb first.",
+                );
                 triggerShake();
                 return;
             }
@@ -347,12 +410,19 @@ export default function LoginPage() {
                         credential.user.displayName ||
                         "New User",
                     phone: cleanPhone(phone),
-                    role,
+                    role: isProvider ? "artisan" : "customer",
                     city: city.trim(),
                     suburb: suburb.trim(),
-                    trade: role === "artisan" ? trade : undefined,
+                    trade: isProvider ? trade : undefined,
+                    isBusiness,
+                    businessName: isBusiness ? businessName.trim() : undefined,
+                    registrationNumber:
+                        isBusiness && registrationNumber.trim()
+                            ? registrationNumber.trim()
+                            : undefined,
+                    defaultTeamSize: isBusiness ? teamSize : 1,
                 });
-                redirectAfterAuth(role === "artisan", city.trim());
+                redirectAfterAuth(isProvider, city.trim());
             } else {
                 const profile = await getUserRole(idToken);
                 redirectAfterAuth(profile.isArtisan, profile.city);
@@ -372,6 +442,13 @@ export default function LoginPage() {
                 ? `border-red-400 bg-red-50/40 focus:ring-red-400 ${shaking ? "animate-shake" : ""}`
                 : "border-olive/20 bg-linen/40 focus:ring-olive"
         }`;
+
+    const accountButtonLabel =
+        accountType === "business"
+            ? "Create Business Account"
+            : accountType === "artisan"
+              ? "Create Artisan Account"
+              : "Create Customer Account";
 
     return (
         <main className="relative min-h-screen overflow-hidden bg-linen text-charcoal flex items-center justify-center px-4 py-10">
@@ -398,7 +475,7 @@ export default function LoginPage() {
             />
 
             <div className="relative z-10 w-full max-w-md bg-white border border-olive/15 rounded-2xl shadow-lg overflow-hidden">
-                {/* Top Background Image Banner */}
+                {/* Top Banner */}
                 <div
                     className="relative px-6 py-8 text-white bg-cover bg-center"
                     style={{
@@ -428,14 +505,18 @@ export default function LoginPage() {
 
                     <h1 className="font-serif text-2xl font-bold">
                         {mode === "signup"
-                            ? "Sign Up"
+                            ? "Create Your Account"
                             : mode === "reset"
                               ? "Reset Password"
                               : "Sign In"}
                     </h1>
                     <p className="text-xs sm:text-sm text-linen/85 mt-1">
                         {mode === "signup"
-                            ? "Create your account to hire trusted artisans or find local jobs."
+                            ? accountType === "business"
+                                ? "Register your trade business to showcase your team, projects, and win local clients."
+                                : accountType === "artisan"
+                                  ? "Join as a solo artisan to receive direct offers and accept jobs in your area."
+                                  : "Hire trusted local artisans & trade businesses for big projects or small fixes."
                             : mode === "reset"
                               ? "Enter your email address and we'll send you a password reset link."
                               : "Welcome back! Sign in to continue."}
@@ -468,49 +549,156 @@ export default function LoginPage() {
                     >
                         {mode === "signup" && (
                             <>
-                                <div className="space-y-1.5">
-                                    <label className="text-xs font-medium text-charcoal/80">
-                                        I am joining as a:
-                                    </label>
-                                    <div className="grid grid-cols-2 gap-3">
-                                        <button
-                                            type="button"
-                                            onClick={() => setRole("customer")}
-                                            className={`p-3 rounded-xl border text-left transition ${
-                                                role === "customer"
-                                                    ? "border-olive bg-sage/60 text-olive"
-                                                    : "border-olive/15 hover:border-olive/40"
-                                            }`}
-                                        >
-                                            <div className="font-semibold text-sm">
-                                                Customer
-                                            </div>
-                                            <div className="text-xs text-charcoal/65">
-                                                Post jobs &amp; hire
-                                            </div>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setRole("artisan")}
-                                            className={`p-3 rounded-xl border text-left transition ${
-                                                role === "artisan"
-                                                    ? "border-olive bg-sage/60 text-olive"
-                                                    : "border-olive/15 hover:border-olive/40"
-                                            }`}
-                                        >
-                                            <div className="font-semibold text-sm">
-                                                Artisan
-                                            </div>
-                                            <div className="text-xs text-charcoal/65">
-                                                Get local jobs
-                                            </div>
-                                        </button>
+                                {/* 3-Role Radio Selector */}
+                                <fieldset className="space-y-2">
+                                    <legend className="text-xs font-semibold text-charcoal/80">
+                                        I am registering as a:
+                                    </legend>
+                                    <div className="grid grid-cols-3 gap-2">
+                                        {(
+                                            [
+                                                {
+                                                    value: "customer",
+                                                    title: "Customer",
+                                                    sub: "Post & hire",
+                                                },
+                                                {
+                                                    value: "artisan",
+                                                    title: "Artisan",
+                                                    sub: "Solo pro",
+                                                },
+                                                {
+                                                    value: "business",
+                                                    title: "Business",
+                                                    sub: "Company / crew",
+                                                },
+                                            ] as const
+                                        ).map((opt) => {
+                                            const active =
+                                                accountType === opt.value;
+                                            return (
+                                                <label
+                                                    key={opt.value}
+                                                    className={`cursor-pointer rounded-xl border p-2.5 transition flex flex-col justify-between gap-1 ${
+                                                        active
+                                                            ? "border-olive bg-sage/65 text-olive ring-1 ring-olive/30"
+                                                            : "border-olive/15 bg-white hover:border-olive/40 text-charcoal"
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-1">
+                                                        <span className="font-semibold text-xs">
+                                                            {opt.title}
+                                                        </span>
+                                                        <input
+                                                            type="radio"
+                                                            name="accountType"
+                                                            value={opt.value}
+                                                            checked={active}
+                                                            onChange={() =>
+                                                                handleAccountTypeChange(
+                                                                    opt.value,
+                                                                )
+                                                            }
+                                                            className="accent-olive w-3.5 h-3.5 cursor-pointer"
+                                                        />
+                                                    </div>
+                                                    <span className="text-[11px] text-charcoal/65 leading-tight">
+                                                        {opt.sub}
+                                                    </span>
+                                                </label>
+                                            );
+                                        })}
                                     </div>
-                                </div>
+                                </fieldset>
+
+                                {/* Business-Specific Fields */}
+                                {isBusiness && (
+                                    <div className="rounded-xl bg-linen/70 border border-olive/15 p-3.5 space-y-3">
+                                        <div>
+                                            <label className="block text-xs font-medium text-charcoal/80 mb-1">
+                                                Business / Company Name *
+                                            </label>
+                                            <input
+                                                type="text"
+                                                value={businessName}
+                                                onChange={(e) => {
+                                                    setBusinessName(
+                                                        e.target.value,
+                                                    );
+                                                    clearFieldError(
+                                                        "businessName",
+                                                    );
+                                                }}
+                                                onBlur={() =>
+                                                    handleBlur(
+                                                        "businessName",
+                                                        businessName,
+                                                    )
+                                                }
+                                                placeholder="e.g. Plumbing Pros Polokwane"
+                                                className={inputClass(
+                                                    "businessName",
+                                                )}
+                                            />
+                                            {fieldErrors.businessName && (
+                                                <p className="text-[11px] text-red-600 mt-1">
+                                                    {fieldErrors.businessName}
+                                                </p>
+                                            )}
+                                        </div>
+
+                                        <div className="grid grid-cols-2 gap-2.5">
+                                            <div>
+                                                <label className="block text-xs font-medium text-charcoal/80 mb-1">
+                                                    Reg. No (Optional)
+                                                </label>
+                                                <input
+                                                    type="text"
+                                                    value={registrationNumber}
+                                                    onChange={(e) =>
+                                                        setRegistrationNumber(
+                                                            e.target.value,
+                                                        )
+                                                    }
+                                                    placeholder="e.g. 2024/123456/07"
+                                                    className="w-full min-h-[44px] rounded-xl border border-olive/20 bg-white px-3 text-xs focus:outline-none focus:ring-2 focus:ring-olive"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-medium text-charcoal/80 mb-1">
+                                                    Usual Team Size
+                                                </label>
+                                                <input
+                                                    type="number"
+                                                    min={1}
+                                                    max={50}
+                                                    value={teamSize}
+                                                    onChange={(e) =>
+                                                        setTeamSize(
+                                                            Math.min(
+                                                                Math.max(
+                                                                    Number(
+                                                                        e.target
+                                                                            .value,
+                                                                    ) || 1,
+                                                                    1,
+                                                                ),
+                                                                50,
+                                                            ),
+                                                        )
+                                                    }
+                                                    className="w-full min-h-[44px] rounded-xl border border-olive/20 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-olive"
+                                                />
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
 
                                 <div>
                                     <label className="block text-xs font-medium text-charcoal/80 mb-1">
-                                        Full Name
+                                        {isBusiness
+                                            ? "Contact Person Full Name"
+                                            : "Full Name"}
                                     </label>
                                     <input
                                         type="text"
@@ -603,10 +791,12 @@ export default function LoginPage() {
                                     </div>
                                 </div>
 
-                                {role === "artisan" && (
+                                {isProvider && (
                                     <div>
                                         <label className="block text-xs font-medium text-charcoal/80 mb-1">
-                                            Primary Trade
+                                            {isBusiness
+                                                ? "Primary Business Trade / Service"
+                                                : "Primary Trade"}
                                         </label>
                                         <select
                                             value={trade}
@@ -615,11 +805,25 @@ export default function LoginPage() {
                                             }
                                             className="w-full min-h-[44px] rounded-xl border border-olive/20 bg-linen/40 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-olive"
                                         >
-                                            {TRADES.map((t) => (
-                                                <option key={t} value={t}>
-                                                    {t}
-                                                </option>
-                                            ))}
+                                            <optgroup label="Standard Trades">
+                                                {STANDARD_TRADES.map((t) => (
+                                                    <option key={t} value={t}>
+                                                        {t}
+                                                    </option>
+                                                ))}
+                                            </optgroup>
+                                            <optgroup label="Small & Quick Fixes">
+                                                {SMALL_JOB_CATEGORIES.map(
+                                                    (t) => (
+                                                        <option
+                                                            key={t}
+                                                            value={t}
+                                                        >
+                                                            {t}
+                                                        </option>
+                                                    ),
+                                                )}
+                                            </optgroup>
                                         </select>
                                     </div>
                                 )}
@@ -765,7 +969,7 @@ export default function LoginPage() {
                                     "Send Reset Link"
                                 )
                             ) : mode === "signup" ? (
-                                `Create ${role === "artisan" ? "Artisan" : "Customer"} Account`
+                                accountButtonLabel
                             ) : (
                                 "Sign In"
                             )}
@@ -786,9 +990,10 @@ export default function LoginPage() {
                                 type="button"
                                 onClick={handleGoogleAuth}
                                 disabled={loading}
-                                className="w-full min-h-[44px] bg-white hover:bg-sage/40 border border-olive/25 text-charcoal font-medium py-2.5 rounded-xl text-sm transition disabled:opacity-60"
+                                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 bg-white hover:bg-sage/40 border border-olive/25 text-charcoal font-semibold py-2.5 rounded-xl text-sm transition shadow-xs disabled:opacity-60"
                             >
-                                Continue with Google
+                                <GoogleIcon />
+                                <span>Continue with Google</span>
                             </button>
                         </>
                     )}

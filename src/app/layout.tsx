@@ -4,6 +4,9 @@ import "./globals.css";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 
+const SITE_URL =
+    process.env.NEXT_PUBLIC_SITE_URL || "https://artisanfind.vercel.app";
+
 const lora = Lora({
     subsets: ["latin"],
     weight: ["500", "600", "700"],
@@ -19,9 +22,30 @@ const plusJakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-    title: "SkillFinder | Trusted Local Artisans in South Africa",
+    metadataBase: new URL(SITE_URL),
+    title: {
+        default:
+            "SkillFinder | Trusted Local Artisans, Trade Businesses & Small Jobs",
+        template: "%s | SkillFinder",
+    },
     description:
-        "Find top-rated local artisans in your area, post jobs with photos or videos, and connect directly on WhatsApp.",
+        "Find top-rated local artisans and trade businesses in South Africa for big projects or small home fixes, view before-and-after proof, and connect directly on WhatsApp.",
+    alternates: {
+        canonical: "/",
+    },
+    openGraph: {
+        type: "website",
+        locale: "en_ZA",
+        url: SITE_URL,
+        siteName: "SkillFinder",
+        title: "SkillFinder | Trusted Local Artisans & Trade Businesses",
+        description:
+            "Find top-rated local artisans in your area, post big or small jobs with photos or videos, and connect directly on WhatsApp.",
+    },
+    robots: {
+        index: true,
+        follow: true,
+    },
 };
 
 export default function RootLayout({
@@ -31,9 +55,9 @@ export default function RootLayout({
 }>) {
     return (
         <html lang="en" className={`${lora.variable} ${plusJakarta.variable}`}>
-            <body className="font-sans bg-linen text-charcoal antialiased">
+            <body className="font-sans text-charcoal antialiased min-h-screen flex flex-col">
                 <Navbar />
-                {children}
+                <div className="flex-1">{children}</div>
                 <Footer />
             </body>
         </html>

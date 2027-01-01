@@ -17,6 +17,7 @@ export const users = pgTable("users", {
     city: text("city").notNull(),
     suburb: text("suburb").notNull(),
     avatarUrl: text("avatar_url"),
+    lastSeenAt: timestamp("last_seen_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -32,7 +33,6 @@ export const artisanProfiles = pgTable("artisan_profiles", {
     suburb: text("suburb").notNull(),
     avgRating: doublePrecision("avg_rating").notNull().default(0),
     completedJobs: integer("completed_jobs").notNull().default(0),
-    // Business profile fields (safe defaults for existing artisans)
     isBusiness: boolean("is_business").notNull().default(false),
     businessName: text("business_name"),
     registrationNumber: text("registration_number"),
@@ -58,7 +58,6 @@ export const jobs = pgTable("jobs", {
     suburb: text("suburb").notNull(),
     mediaUrl: text("media_url"),
     mediaType: text("media_type"), // "image" | "video"
-    // Crew arrival fields (safe defaults for existing jobs)
     additionalPeopleCount: integer("additional_people_count")
         .notNull()
         .default(0),
