@@ -12,8 +12,13 @@
 }
 
 @layer base {
+    html {
+        overflow-x: hidden;
+    }
+
     body {
         min-height: 100vh;
+        overflow-x: hidden;
         color: var(--color-charcoal);
         background-color: var(--color-linen);
         background-image:
@@ -41,6 +46,31 @@
         background-repeat: no-repeat;
     }
 
+    button:not(:disabled),
+    [role="button"]:not([aria-disabled="true"]),
+    a[href],
+    select:not(:disabled),
+    label[for] {
+        cursor: pointer;
+    }
+
+    button:not(:disabled) {
+        transition:
+            transform 150ms ease,
+            background-color 180ms ease,
+            border-color 180ms ease,
+            color 180ms ease,
+            box-shadow 180ms ease;
+    }
+
+    button:not(:disabled):active {
+        transform: scale(0.985);
+    }
+
+    button:disabled {
+        cursor: not-allowed;
+    }
+
     button,
     a,
     input,
@@ -60,7 +90,7 @@ main.bg-linen {
     background-color: transparent !important;
 }
 
-/* SkillFinder motion system: subtle, quick and accessible. */
+/* SkillFinder motion system */
 @keyframes sf-fade-up {
     from {
         opacity: 0;

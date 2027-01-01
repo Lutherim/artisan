@@ -26,6 +26,7 @@ export const artisanProfiles = pgTable("artisan_profiles", {
         .primaryKey()
         .references(() => users.id, { onDelete: "cascade" }),
     trade: text("trade").notNull(),
+    additionalTrades: text("additional_trades"), // Comma-separated extra trades
     bio: text("bio"),
     qualifications: text("qualifications"),
     coverImageUrl: text("cover_image_url"),
@@ -37,6 +38,8 @@ export const artisanProfiles = pgTable("artisan_profiles", {
     businessName: text("business_name"),
     registrationNumber: text("registration_number"),
     defaultTeamSize: integer("default_team_size").notNull().default(1),
+    isVerified: boolean("is_verified").notNull().default(false),
+    verifiedAt: timestamp("verified_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -62,7 +65,8 @@ export const jobs = pgTable("jobs", {
         .notNull()
         .default(0),
     crewNotes: text("crew_notes"),
-    status: text("status").notNull().default("open"), // "open" | "pending" | "accepted" | "awaiting_confirmation" | "declined" | "cancelled" | "completed"
+    status: text("status").notNull().default("open"),
+    completedAt: timestamp("completed_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 

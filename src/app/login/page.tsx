@@ -13,8 +13,9 @@ import {
 import { auth } from "@/lib/firebase";
 import { syncUserToNeon } from "@/actions/auth";
 import { getUserRole } from "@/actions/offers";
-import { cleanPhone, REGEX } from "@/lib/validation";
+import { cleanPhone, REGEX, validateSALocation } from "@/lib/validation";
 import { STANDARD_TRADES, SMALL_JOB_CATEGORIES } from "@/lib/trades";
+import SALocationFields from "@/components/SALocationFields";
 
 const ACCOUNT_FLAG_KEY = "skillfinder_has_account";
 const RESET_COOLDOWN_KEY = "skillfinder_reset_until";
@@ -84,9 +85,10 @@ export default function LoginPage() {
     const [phone, setPhone] = useState("");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
-    const [city, setCity] = useState("");
-    const [suburb, setSuburb] = useState("");
+    const [city, setCity] = useState("Polokwane");
+    const [suburb, setSuburb] = useState("Polokwane Central");
     const [trade, setTrade] = useState<string>(STANDARD_TRADES[0]);
+    const [additionalTrades, setAdditionalTrades] = useState<string[]>([]);
 
     const [showPassword, setShowPassword] = useState(false);
     const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -108,9 +110,7 @@ export default function LoginPage() {
                 localStorage.getItem(RESET_COOLDOWN_KEY) || "0",
             );
             const remaining = Math.ceil((until - Date.now()) / 1000);
-            if (remaining > 0) {
-                setResetCooldown(remaining);
-            }
+            if (remaining > 0) setResetCooldown(remaining);
         } catch {
             // Ignore storage restrictions
         }
@@ -130,6 +130,17 @@ export default function LoginPage() {
             setShaking(true);
             setTimeout(() => setShaking(false), 400);
         });
+    }
+
+    function toggleAdditionalTrade(skill: string) {
+        if (skill === trade) return;
+        setAdditionalTrades((prev) =>
+            prev.includes(skill)
+                ? prev.filter((item) => item !== skill)
+                : prev.length < 5
+                  ? [...prev, skill]
+                  : prev,
+        );
     }
 
     function validateField(
@@ -152,16 +163,6 @@ export default function LoginPage() {
                     return "Use a valid SA number (e.g. 072 123 4567 or +27721234567).";
                 }
                 return undefined;
-            case "city":
-                if (!REGEX.location.test(value.trim())) {
-                    return "City should only contain letters and spaces.";
-                }
-                return undefined;
-            case "suburb":
-                if (!REGEX.location.test(value.trim())) {
-                    return "Suburb should only contain letters and spaces.";
-                }
-                return undefined;
             case "email":
                 if (!REGEX.email.test(value.trim())) {
                     return "Enter a valid email address (e.g. name@example.com).";
@@ -174,6 +175,8 @@ export default function LoginPage() {
                 if (mode === "signin" && value.length < 6) {
                     return "Password must be at least 6 characters.";
                 }
+                return undefined;
+            default:
                 return undefined;
         }
     }
@@ -196,12 +199,6 @@ export default function LoginPage() {
         setError(null);
         setResetMessage(null);
         setFieldErrors({});
-    }
-
-    function handleAccountTypeChange(nextType: AccountType) {
-        setAccountType(nextType);
-        clearFieldError("businessName");
-        setError(null);
     }
 
     function handleSuggestPassword() {
@@ -235,6 +232,7 @@ export default function LoginPage() {
         } else {
             router.push("/");
         }
+        router.refresh();
     }
 
     async function handleSubmit(e: React.FormEvent) {
@@ -249,14 +247,12 @@ export default function LoginPage() {
                 );
                 return;
             }
-
             const emailErr = validateField("email", email);
             if (emailErr) {
                 setFieldErrors({ email: emailErr });
                 triggerShake();
                 return;
             }
-
             setLoading(true);
             try {
                 await sendPasswordResetEmail(auth, email.trim());
@@ -284,12 +280,10 @@ export default function LoginPage() {
         if (mode === "signup") {
             const nameErr = validateField("name", name);
             const phoneErr = validateField("phone", phone);
-            const cityErr = validateField("city", city);
-            const suburbErr = validateField("suburb", suburb);
+            const locErr = validateSALocation(city, suburb);
             if (nameErr) errors.name = nameErr;
             if (phoneErr) errors.phone = phoneErr;
-            if (cityErr) errors.city = cityErr;
-            if (suburbErr) errors.suburb = suburbErr;
+            if (locErr) errors.city = locErr;
             if (isBusiness) {
                 const bizErr = validateField("businessName", businessName);
                 if (bizErr) errors.businessName = bizErr;
@@ -336,9 +330,10 @@ export default function LoginPage() {
                 name: name.trim(),
                 phone: cleanPhone(phone),
                 role: isProvider ? "artisan" : "customer",
-                city: city.trim(),
-                suburb: suburb.trim(),
+                city,
+                suburb,
                 trade: isProvider ? trade : undefined,
+                additionalTrades: isProvider ? additionalTrades : undefined,
                 isBusiness,
                 businessName: isBusiness ? businessName.trim() : undefined,
                 registrationNumber:
@@ -348,7 +343,7 @@ export default function LoginPage() {
                 defaultTeamSize: isBusiness ? teamSize : 1,
             });
 
-            redirectAfterAuth(isProvider, city.trim());
+            redirectAfterAuth(isProvider, city);
         } catch (err: unknown) {
             const message =
                 err instanceof Error ? err.message : "Something went wrong.";
@@ -374,16 +369,13 @@ export default function LoginPage() {
         if (mode === "signup") {
             const errors: FieldErrors = {};
             const phoneErr = validateField("phone", phone);
-            const cityErr = validateField("city", city);
-            const suburbErr = validateField("suburb", suburb);
+            const locErr = validateSALocation(city, suburb);
             if (phoneErr) errors.phone = phoneErr;
-            if (cityErr) errors.city = cityErr;
-            if (suburbErr) errors.suburb = suburbErr;
+            if (locErr) errors.city = locErr;
             if (isBusiness) {
                 const bizErr = validateField("businessName", businessName);
                 if (bizErr) errors.businessName = bizErr;
             }
-
             if (Object.keys(errors).length > 0) {
                 setFieldErrors(errors);
                 setError(
@@ -411,9 +403,10 @@ export default function LoginPage() {
                         "New User",
                     phone: cleanPhone(phone),
                     role: isProvider ? "artisan" : "customer",
-                    city: city.trim(),
-                    suburb: suburb.trim(),
+                    city,
+                    suburb,
                     trade: isProvider ? trade : undefined,
+                    additionalTrades: isProvider ? additionalTrades : undefined,
                     isBusiness,
                     businessName: isBusiness ? businessName.trim() : undefined,
                     registrationNumber:
@@ -422,7 +415,7 @@ export default function LoginPage() {
                             : undefined,
                     defaultTeamSize: isBusiness ? teamSize : 1,
                 });
-                redirectAfterAuth(isProvider, city.trim());
+                redirectAfterAuth(isProvider, city);
             } else {
                 const profile = await getUserRole(idToken);
                 redirectAfterAuth(profile.isArtisan, profile.city);
@@ -451,58 +444,24 @@ export default function LoginPage() {
               : "Create Customer Account";
 
     return (
-        <main className="relative min-h-screen overflow-hidden bg-linen text-charcoal flex items-center justify-center px-4 py-10">
+        <main className="relative min-h-screen overflow-hidden bg-linen text-charcoal flex items-center justify-center px-4 py-8 sm:py-10">
             <style>{`
         @keyframes shake {
           0%, 100% { transform: translateX(0); }
           20%, 60% { transform: translateX(-6px); }
           40%, 80% { transform: translateX(6px); }
         }
-        .animate-shake {
-          animation: shake 0.35s ease-in-out;
-        }
+        .animate-shake { animation: shake 0.35s ease-in-out; }
       `}</style>
 
-            <div
-                aria-hidden="true"
-                className="pointer-events-none absolute -top-24 -left-24 w-96 h-96 rounded-full bg-sage/80 blur-3xl animate-pulse"
-                style={{ animationDuration: "7s" }}
-            />
-            <div
-                aria-hidden="true"
-                className="pointer-events-none absolute -bottom-24 -right-24 w-96 h-96 rounded-full bg-[#C88A3B]/20 blur-3xl animate-pulse"
-                style={{ animationDuration: "10s" }}
-            />
-
             <div className="relative z-10 w-full max-w-md bg-white border border-olive/15 rounded-2xl shadow-lg overflow-hidden">
-                {/* Top Banner */}
                 <div
-                    className="relative px-6 py-8 text-white bg-cover bg-center"
+                    className="relative px-6 py-7 text-white bg-cover bg-center"
                     style={{
                         backgroundImage:
                             "linear-gradient(135deg, rgba(31,36,33,0.72), rgba(74,93,78,0.88)), url('/images/hero_sa_craftsman.jpg')",
                     }}
                 >
-                    <div className="flex items-center gap-2 mb-3">
-                        <span className="flex items-center justify-center w-7 h-7 rounded-lg bg-gradient-to-br from-[#C88A3B] to-[#4A5D4E] text-white shadow-sm">
-                            <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                viewBox="0 0 24 24"
-                                fill="currentColor"
-                                className="w-4 h-4"
-                            >
-                                <path
-                                    fillRule="evenodd"
-                                    d="M12.963 2.286a.75.75 0 0 0-1.071-.136 9.742 9.742 0 0 0-3.539 6.176 7.547 7.547 0 0 1-1.705-1.715.75.75 0 0 0-1.152-.082A9 9 0 1 0 15.68 4.534a7.46 7.46 0 0 1-2.717-2.248ZM15.75 14.25a3.75 3.75 0 1 1-7.313-1.172c.628.465 1.35.81 2.133 1a5.99 5.99 0 0 1 1.925-3.546 3.75 3.75 0 0 1 3.255 3.718Z"
-                                    clipRule="evenodd"
-                                />
-                            </svg>
-                        </span>
-                        <span className="font-serif text-lg font-bold tracking-tight text-linen">
-                            SkillFinder
-                        </span>
-                    </div>
-
                     <h1 className="font-serif text-2xl font-bold">
                         {mode === "signup"
                             ? "Create Your Account"
@@ -513,18 +472,17 @@ export default function LoginPage() {
                     <p className="text-xs sm:text-sm text-linen/85 mt-1">
                         {mode === "signup"
                             ? accountType === "business"
-                                ? "Register your trade business to showcase your team, projects, and win local clients."
+                                ? "Register your trade business to get verified and win local jobs."
                                 : accountType === "artisan"
-                                  ? "Join as a solo artisan to receive direct offers and accept jobs in your area."
-                                  : "Hire trusted local artisans & trade businesses for big projects or small fixes."
+                                  ? "Join as a solo artisan, list all your skills, and get verified."
+                                  : "Hire verified local artisans & trade businesses near you."
                             : mode === "reset"
-                              ? "Enter your email address and we'll send you a password reset link."
+                              ? "Enter your email address to receive a password reset link."
                               : "Welcome back! Sign in to continue."}
                     </p>
                 </div>
 
-                {/* Form Body */}
-                <div className="p-6 sm:p-7 space-y-5">
+                <div className="p-5 sm:p-7 space-y-5">
                     {error && (
                         <div
                             className={`bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm rounded-xl px-4 py-3 ${
@@ -570,7 +528,7 @@ export default function LoginPage() {
                                                 {
                                                     value: "business",
                                                     title: "Business",
-                                                    sub: "Company / crew",
+                                                    sub: "Company",
                                                 },
                                             ] as const
                                         ).map((opt) => {
@@ -594,12 +552,15 @@ export default function LoginPage() {
                                                             name="accountType"
                                                             value={opt.value}
                                                             checked={active}
-                                                            onChange={() =>
-                                                                handleAccountTypeChange(
+                                                            onChange={() => {
+                                                                setAccountType(
                                                                     opt.value,
-                                                                )
-                                                            }
-                                                            className="accent-olive w-3.5 h-3.5 cursor-pointer"
+                                                                );
+                                                                clearFieldError(
+                                                                    "businessName",
+                                                                );
+                                                            }}
+                                                            className="accent-olive w-3.5 h-3.5"
                                                         />
                                                     </div>
                                                     <span className="text-[11px] text-charcoal/65 leading-tight">
@@ -611,7 +572,6 @@ export default function LoginPage() {
                                     </div>
                                 </fieldset>
 
-                                {/* Business-Specific Fields */}
                                 {isBusiness && (
                                     <div className="rounded-xl bg-linen/70 border border-olive/15 p-3.5 space-y-3">
                                         <div>
@@ -650,7 +610,7 @@ export default function LoginPage() {
                                         <div className="grid grid-cols-2 gap-2.5">
                                             <div>
                                                 <label className="block text-xs font-medium text-charcoal/80 mb-1">
-                                                    Reg. No (Optional)
+                                                    CIPC / Reg. No (Optional)
                                                 </label>
                                                 <input
                                                     type="text"
@@ -660,7 +620,7 @@ export default function LoginPage() {
                                                             e.target.value,
                                                         )
                                                     }
-                                                    placeholder="e.g. 2024/123456/07"
+                                                    placeholder="2024/123456/07"
                                                     className="w-full min-h-[44px] rounded-xl border border-olive/20 bg-white px-3 text-xs focus:outline-none focus:ring-2 focus:ring-olive"
                                                 />
                                             </div>
@@ -697,8 +657,8 @@ export default function LoginPage() {
                                 <div>
                                     <label className="block text-xs font-medium text-charcoal/80 mb-1">
                                         {isBusiness
-                                            ? "Contact Person Full Name"
-                                            : "Full Name"}
+                                            ? "Contact Person Full Name *"
+                                            : "Full Name *"}
                                     </label>
                                     <input
                                         type="text"
@@ -720,7 +680,7 @@ export default function LoginPage() {
 
                                 <div>
                                     <label className="block text-xs font-medium text-charcoal/80 mb-1">
-                                        WhatsApp / Phone Number
+                                        WhatsApp / Phone Number *
                                     </label>
                                     <input
                                         type="tel"
@@ -742,89 +702,107 @@ export default function LoginPage() {
                                     )}
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-3">
-                                    <div>
-                                        <label className="block text-xs font-medium text-charcoal/80 mb-1">
-                                            City / Town
-                                        </label>
-                                        <input
-                                            type="text"
-                                            value={city}
-                                            onChange={(e) => {
-                                                setCity(e.target.value);
-                                                clearFieldError("city");
-                                            }}
-                                            onBlur={() =>
-                                                handleBlur("city", city)
-                                            }
-                                            placeholder="e.g. Polokwane"
-                                            className={inputClass("city")}
-                                        />
-                                        {fieldErrors.city && (
-                                            <p className="text-[11px] text-red-600 mt-1">
-                                                {fieldErrors.city}
-                                            </p>
-                                        )}
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-medium text-charcoal/80 mb-1">
-                                            Suburb / Area
-                                        </label>
-                                        <input
-                                            type="text"
-                                            value={suburb}
-                                            onChange={(e) => {
-                                                setSuburb(e.target.value);
-                                                clearFieldError("suburb");
-                                            }}
-                                            onBlur={() =>
-                                                handleBlur("suburb", suburb)
-                                            }
-                                            placeholder="e.g. Flora Park"
-                                            className={inputClass("suburb")}
-                                        />
-                                        {fieldErrors.suburb && (
-                                            <p className="text-[11px] text-red-600 mt-1">
-                                                {fieldErrors.suburb}
-                                            </p>
-                                        )}
-                                    </div>
-                                </div>
+                                {/* Real SA City & Suburb Selectors */}
+                                <SALocationFields
+                                    city={city}
+                                    suburb={suburb}
+                                    onCityChange={(nextCity) => {
+                                        setCity(nextCity);
+                                        clearFieldError("city");
+                                    }}
+                                    onSuburbChange={(nextSub) => {
+                                        setSuburb(nextSub);
+                                        clearFieldError("suburb");
+                                    }}
+                                    cityError={fieldErrors.city}
+                                    suburbError={fieldErrors.suburb}
+                                    disabled={loading}
+                                />
 
                                 {isProvider && (
-                                    <div>
-                                        <label className="block text-xs font-medium text-charcoal/80 mb-1">
-                                            {isBusiness
-                                                ? "Primary Business Trade / Service"
-                                                : "Primary Trade"}
-                                        </label>
-                                        <select
-                                            value={trade}
-                                            onChange={(e) =>
-                                                setTrade(e.target.value)
-                                            }
-                                            className="w-full min-h-[44px] rounded-xl border border-olive/20 bg-linen/40 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-olive"
-                                        >
-                                            <optgroup label="Standard Trades">
-                                                {STANDARD_TRADES.map((t) => (
-                                                    <option key={t} value={t}>
-                                                        {t}
-                                                    </option>
-                                                ))}
-                                            </optgroup>
-                                            <optgroup label="Small & Quick Fixes">
-                                                {SMALL_JOB_CATEGORIES.map(
-                                                    (t) => (
-                                                        <option
-                                                            key={t}
-                                                            value={t}
+                                    <div className="space-y-3">
+                                        <div>
+                                            <label className="block text-xs font-medium text-charcoal/80 mb-1">
+                                                Primary Trade / Service *
+                                            </label>
+                                            <select
+                                                value={trade}
+                                                onChange={(e) => {
+                                                    const next = e.target.value;
+                                                    setTrade(next);
+                                                    setAdditionalTrades(
+                                                        (prev) =>
+                                                            prev.filter(
+                                                                (t) =>
+                                                                    t !== next,
+                                                            ),
+                                                    );
+                                                }}
+                                                className="w-full min-h-[44px] rounded-xl border border-olive/20 bg-linen/40 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-olive"
+                                            >
+                                                <optgroup label="Standard Trades">
+                                                    {STANDARD_TRADES.map(
+                                                        (t) => (
+                                                            <option
+                                                                key={t}
+                                                                value={t}
+                                                            >
+                                                                {t}
+                                                            </option>
+                                                        ),
+                                                    )}
+                                                </optgroup>
+                                                <optgroup label="Small & Quick Fixes">
+                                                    {SMALL_JOB_CATEGORIES.map(
+                                                        (t) => (
+                                                            <option
+                                                                key={t}
+                                                                value={t}
+                                                            >
+                                                                {t}
+                                                            </option>
+                                                        ),
+                                                    )}
+                                                </optgroup>
+                                            </select>
+                                        </div>
+
+                                        <div>
+                                            <label className="block text-xs font-medium text-charcoal/80 mb-1.5">
+                                                Extra Skills You Also Do
+                                                (Optional, up to 5)
+                                            </label>
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {STANDARD_TRADES.filter(
+                                                    (t) => t !== trade,
+                                                ).map((skill) => {
+                                                    const selected =
+                                                        additionalTrades.includes(
+                                                            skill,
+                                                        );
+                                                    return (
+                                                        <button
+                                                            key={skill}
+                                                            type="button"
+                                                            onClick={() =>
+                                                                toggleAdditionalTrade(
+                                                                    skill,
+                                                                )
+                                                            }
+                                                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                                                                selected
+                                                                    ? "bg-olive text-white border-olive"
+                                                                    : "bg-white text-charcoal/75 border-olive/20 hover:bg-sage/60"
+                                                            }`}
                                                         >
-                                                            {t}
-                                                        </option>
-                                                    ),
-                                                )}
-                                            </optgroup>
-                                        </select>
+                                                            {selected
+                                                                ? `✓ ${skill}`
+                                                                : `+ ${skill}`}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
                                     </div>
                                 )}
                             </>
@@ -832,7 +810,7 @@ export default function LoginPage() {
 
                         <div>
                             <label className="block text-xs font-medium text-charcoal/80 mb-1">
-                                Email Address
+                                Email Address *
                             </label>
                             <input
                                 type="email"
@@ -856,7 +834,7 @@ export default function LoginPage() {
                             <div>
                                 <div className="flex items-center justify-between mb-1">
                                     <label className="block text-xs font-medium text-charcoal/80">
-                                        Password
+                                        Password *
                                     </label>
                                     {mode === "signup" && (
                                         <button
@@ -886,56 +864,16 @@ export default function LoginPage() {
                                                 ? "Min 6 chars (letters & numbers)"
                                                 : "Enter your password"
                                         }
-                                        className={`${inputClass("password")} pr-11`}
+                                        className={`${inputClass("password")} pr-12`}
                                     />
                                     <button
                                         type="button"
                                         onClick={() =>
                                             setShowPassword((prev) => !prev)
                                         }
-                                        aria-label={
-                                            showPassword
-                                                ? "Hide password"
-                                                : "Show password"
-                                        }
-                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-charcoal/55 hover:text-olive p-1"
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-charcoal/60 hover:text-olive p-1"
                                     >
-                                        {showPassword ? (
-                                            <svg
-                                                xmlns="http://www.w3.org/2000/svg"
-                                                fill="none"
-                                                viewBox="0 0 24 24"
-                                                strokeWidth={1.8}
-                                                stroke="currentColor"
-                                                className="w-5 h-5"
-                                            >
-                                                <path
-                                                    strokeLinecap="round"
-                                                    strokeLinejoin="round"
-                                                    d="M3.98 8.223A10.477 10.477 0 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.451 10.451 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.522 10.522 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21m-3.228-3.228-3.65-3.65m0 0a3 3 0 1 0-4.243-4.243m4.242 4.242L9.88 9.88"
-                                                />
-                                            </svg>
-                                        ) : (
-                                            <svg
-                                                xmlns="http://www.w3.org/2000/svg"
-                                                fill="none"
-                                                viewBox="0 0 24 24"
-                                                strokeWidth={1.8}
-                                                stroke="currentColor"
-                                                className="w-5 h-5"
-                                            >
-                                                <path
-                                                    strokeLinecap="round"
-                                                    strokeLinejoin="round"
-                                                    d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"
-                                                />
-                                                <path
-                                                    strokeLinecap="round"
-                                                    strokeLinejoin="round"
-                                                    d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
-                                                />
-                                            </svg>
-                                        )}
+                                        {showPassword ? "Hide" : "Show"}
                                     </button>
                                 </div>
                                 {fieldErrors.password && (
@@ -952,7 +890,7 @@ export default function LoginPage() {
                                 loading ||
                                 (mode === "reset" && resetCooldown > 0)
                             }
-                            className="w-full min-h-[44px] bg-olive hover:bg-olive-dark disabled:opacity-60 text-white font-semibold py-2.5 rounded-xl transition"
+                            className="w-full min-h-[46px] bg-olive hover:bg-olive-dark disabled:opacity-60 text-white font-semibold py-2.5 rounded-xl transition"
                         >
                             {loading ? (
                                 <span className="inline-flex items-center justify-center gap-2">
@@ -990,7 +928,7 @@ export default function LoginPage() {
                                 type="button"
                                 onClick={handleGoogleAuth}
                                 disabled={loading}
-                                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 bg-white hover:bg-sage/40 border border-olive/25 text-charcoal font-semibold py-2.5 rounded-xl text-sm transition shadow-xs disabled:opacity-60"
+                                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2.5 bg-white hover:bg-sage/40 border border-olive/25 text-charcoal font-semibold py-2.5 rounded-xl text-sm transition shadow-xs disabled:opacity-60"
                             >
                                 <GoogleIcon />
                                 <span>Continue with Google</span>
@@ -998,7 +936,6 @@ export default function LoginPage() {
                         </>
                     )}
 
-                    {/* Bottom Actions */}
                     <div className="pt-2 border-t border-olive/10 flex flex-col items-center gap-2 text-xs text-charcoal/70">
                         {mode === "signin" && (
                             <>
@@ -1010,13 +947,13 @@ export default function LoginPage() {
                                     Forgot password?
                                 </button>
                                 <p>
-                                    Want to create another account?{" "}
+                                    New to SkillFinder?{" "}
                                     <button
                                         type="button"
                                         onClick={() => switchMode("signup")}
                                         className="text-olive font-semibold hover:underline"
                                     >
-                                        Sign up
+                                        Create an account
                                     </button>
                                 </p>
                             </>

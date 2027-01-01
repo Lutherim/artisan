@@ -5,6 +5,15 @@ import { db } from "@/db";
 import { users, artisanProfiles, portfolioItems } from "@/db/schema";
 import { eq, and, desc } from "drizzle-orm";
 import { ALLOWED_TRADES } from "@/lib/trades";
+import {
+    sanitizeText,
+    validateSALocation,
+    parseAdditionalTrades,
+    serializeAdditionalTrades,
+    cleanPhone,
+    REGEX,
+} from "@/lib/validation";
+import { findCanonicalSACity, findCanonicalSASuburb } from "@/lib/sa-locations";
 
 type PortfolioItemId = typeof portfolioItems.$inferSelect.id;
 
@@ -47,6 +56,7 @@ export async function getMyProfile(idToken: string) {
         db
             .select({
                 trade: artisanProfiles.trade,
+                additionalTrades: artisanProfiles.additionalTrades,
                 bio: artisanProfiles.bio,
                 qualifications: artisanProfiles.qualifications,
                 coverImageUrl: artisanProfiles.coverImageUrl,
@@ -56,6 +66,8 @@ export async function getMyProfile(idToken: string) {
                 businessName: artisanProfiles.businessName,
                 registrationNumber: artisanProfiles.registrationNumber,
                 defaultTeamSize: artisanProfiles.defaultTeamSize,
+                isVerified: artisanProfiles.isVerified,
+                verifiedAt: artisanProfiles.verifiedAt,
             })
             .from(artisanProfiles)
             .where(eq(artisanProfiles.userId, uid))
@@ -78,9 +90,18 @@ export async function getMyProfile(idToken: string) {
         throw new Error("Profile not found.");
     }
 
+    const artisanRow = artisanRows[0] || null;
+
     return {
         user: userRows[0],
-        artisan: artisanRows[0] || null,
+        artisan: artisanRow
+            ? {
+                  ...artisanRow,
+                  additionalTradesList: parseAdditionalTrades(
+                      artisanRow.additionalTrades,
+                  ),
+              }
+            : null,
         portfolio: portfolioRows,
     };
 }
@@ -93,6 +114,7 @@ interface UpdateProfileInput {
     suburb: string;
     avatarUrl?: string | null;
     trade?: string;
+    additionalTrades?: string[];
     bio?: string;
     qualifications?: string;
     coverImageUrl?: string | null;
@@ -106,17 +128,27 @@ export async function updateMyProfile(input: UpdateProfileInput) {
     const decoded = await adminAuth.verifyIdToken(input.idToken);
     const uid = decoded.uid;
 
-    if (!input.name.trim() || input.name.trim().length > 60) {
-        throw new Error("Enter a name between 1 and 60 characters.");
+    const cleanName = sanitizeText(input.name, 60);
+    if (!REGEX.name.test(cleanName)) {
+        throw new Error(
+            "Enter a valid full name (letters only, 2–60 characters).",
+        );
     }
-    if (!input.city.trim() || input.city.trim().length > 80) {
-        throw new Error("Enter a valid city or town.");
+
+    const cleanedPhone = cleanPhone(input.phone || "");
+    if (cleanedPhone && !REGEX.saPhone.test(cleanedPhone)) {
+        throw new Error("Enter a valid South African phone number.");
     }
-    if (!input.suburb.trim() || input.suburb.trim().length > 100) {
-        throw new Error("Enter a valid suburb or area.");
+
+    const locErr = validateSALocation(input.city, input.suburb);
+    if (locErr) {
+        throw new Error(locErr);
     }
+    const canonicalCity = findCanonicalSACity(input.city)!;
+    const canonicalSuburb = findCanonicalSASuburb(canonicalCity, input.suburb)!;
+
     if (input.trade && !ALLOWED_TRADES.has(input.trade.trim())) {
-        throw new Error("Choose a valid artisan trade.");
+        throw new Error("Choose a valid primary trade.");
     }
     if (
         (input.bio || "").length > 2000 ||
@@ -124,22 +156,18 @@ export async function updateMyProfile(input: UpdateProfileInput) {
     ) {
         throw new Error("Your bio or qualifications are too long.");
     }
-    if ((input.businessName || "").trim().length > 100) {
-        throw new Error("Keep your business name under 100 characters.");
-    }
-    if ((input.registrationNumber || "").trim().length > 50) {
-        throw new Error("Keep your registration number under 50 characters.");
-    }
+
     validateCloudinaryUrl(input.avatarUrl);
     validateCloudinaryUrl(input.coverImageUrl);
 
     await db
         .update(users)
         .set({
-            name: input.name.trim(),
-            phone: input.phone.trim() || null,
-            city: input.city.trim(),
-            suburb: input.suburb.trim(),
+            name: cleanName,
+            phone: cleanedPhone || null,
+            city: canonicalCity,
+            suburb: canonicalSuburb,
+            lastSeenAt: new Date(),
             ...(input.avatarUrl !== undefined
                 ? { avatarUrl: input.avatarUrl }
                 : {}),
@@ -164,28 +192,45 @@ export async function updateMyProfile(input: UpdateProfileInput) {
                   )
                 : undefined;
 
+        const cleanBusinessName =
+            input.businessName !== undefined
+                ? sanitizeText(input.businessName || "", 100) || null
+                : undefined;
+        const cleanRegNo =
+            input.registrationNumber !== undefined
+                ? sanitizeText(input.registrationNumber || "", 50) || null
+                : undefined;
+        const serializedExtra =
+            input.additionalTrades !== undefined
+                ? serializeAdditionalTrades(
+                      input.additionalTrades,
+                      input.trade?.trim(),
+                  )
+                : undefined;
+
         await db
             .update(artisanProfiles)
             .set({
                 trade: input.trade?.trim() || undefined,
-                bio: input.bio?.trim() || null,
-                qualifications: input.qualifications?.trim() || null,
-                city: input.city.trim(),
-                suburb: input.suburb.trim(),
+                ...(serializedExtra !== undefined
+                    ? { additionalTrades: serializedExtra }
+                    : {}),
+                bio: sanitizeText(input.bio || "", 2000) || null,
+                qualifications:
+                    sanitizeText(input.qualifications || "", 1500) || null,
+                city: canonicalCity,
+                suburb: canonicalSuburb,
                 ...(input.coverImageUrl !== undefined
                     ? { coverImageUrl: input.coverImageUrl }
                     : {}),
                 ...(input.isBusiness !== undefined
                     ? { isBusiness: input.isBusiness }
                     : {}),
-                ...(input.businessName !== undefined
-                    ? { businessName: input.businessName?.trim() || null }
+                ...(cleanBusinessName !== undefined
+                    ? { businessName: cleanBusinessName }
                     : {}),
-                ...(input.registrationNumber !== undefined
-                    ? {
-                          registrationNumber:
-                              input.registrationNumber?.trim() || null,
-                      }
+                ...(cleanRegNo !== undefined
+                    ? { registrationNumber: cleanRegNo }
                     : {}),
                 ...(safeTeamSize !== undefined
                     ? { defaultTeamSize: safeTeamSize }
@@ -211,14 +256,11 @@ export async function addPortfolioItem(input: AddPortfolioInput) {
     const decoded = await adminAuth.verifyIdToken(input.idToken);
     const uid = decoded.uid;
 
-    if (!input.title.trim() || input.title.trim().length > 120) {
-        throw new Error("Give this project a title (up to 120 characters).");
+    const cleanTitle = sanitizeText(input.title, 120);
+    if (!cleanTitle || cleanTitle.length < 2) {
+        throw new Error("Give this project a title (2 to 120 characters).");
     }
-    if ((input.description || "").length > 1500) {
-        throw new Error(
-            "Please keep the project description under 1,500 characters.",
-        );
-    }
+    const cleanDesc = sanitizeText(input.description || "", 1500) || null;
 
     const artisan = await db
         .select({ userId: artisanProfiles.userId })
@@ -243,8 +285,8 @@ export async function addPortfolioItem(input: AddPortfolioInput) {
         .insert(portfolioItems)
         .values({
             artisanId: uid,
-            title: input.title.trim(),
-            description: input.description?.trim() || null,
+            title: cleanTitle,
+            description: cleanDesc,
             beforeImageUrl: input.beforeImageUrl || null,
             afterImageUrl: input.afterImageUrl || null,
             videoUrl: input.videoUrl || null,

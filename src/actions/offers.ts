@@ -3,10 +3,12 @@
 import { adminAuth } from "@/lib/firebase-admin";
 import { db } from "@/db";
 import { jobs, users, artisanProfiles, reviews } from "@/db/schema";
-import { eq, and, or, ne, desc, isNull, ilike, avg, count } from "drizzle-orm";
+import { eq, and, or, ne, desc, isNull, avg, count } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { sendNotificationEmail } from "@/lib/email";
 import { ALLOWED_TRADES, isSmallJobTrade } from "@/lib/trades";
+import { sanitizeText, validateSALocation } from "@/lib/validation";
+import { findCanonicalSACity, findCanonicalSASuburb } from "@/lib/sa-locations";
 
 interface DirectOfferInput {
     idToken: string;
@@ -42,6 +44,8 @@ export interface CrewArrivalInput {
 
 type JobId = typeof jobs.$inferSelect.id;
 
+const MAX_VISIBLE_DASHBOARD_ACTIVITIES = 7;
+
 function normalizeCrewInput(crew?: CrewArrivalInput) {
     const rawCount = Number(crew?.additionalPeopleCount ?? 0);
     const additionalPeopleCount = Number.isFinite(rawCount)
@@ -49,7 +53,7 @@ function normalizeCrewInput(crew?: CrewArrivalInput) {
         : 0;
     const crewNotes =
         typeof crew?.crewNotes === "string" && crew.crewNotes.trim().length > 0
-            ? crew.crewNotes.trim().slice(0, 300)
+            ? sanitizeText(crew.crewNotes, 300)
             : null;
     const totalPeople = 1 + additionalPeopleCount;
     const crewEmailText =
@@ -133,6 +137,7 @@ export async function getUserRole(idToken: string) {
                 isBusiness: artisanProfiles.isBusiness,
                 businessName: artisanProfiles.businessName,
                 defaultTeamSize: artisanProfiles.defaultTeamSize,
+                isVerified: artisanProfiles.isVerified,
             })
             .from(artisanProfiles)
             .where(eq(artisanProfiles.userId, decoded.uid))
@@ -149,9 +154,19 @@ export async function getUserRole(idToken: string) {
             .limit(1),
     ]);
 
+    const adminEmails = (process.env.ADMIN_EMAILS || "")
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean);
+    const isAdmin = Boolean(
+        decoded.email && adminEmails.includes(decoded.email.toLowerCase()),
+    );
+
     return {
         uid: decoded.uid,
+        isAdmin,
         isArtisan: artisan.length > 0,
+        isVerified: artisan[0]?.isVerified ?? false,
         isBusiness: artisan[0]?.isBusiness ?? false,
         businessName: artisan[0]?.businessName || null,
         defaultTeamSize: artisan[0]?.defaultTeamSize ?? 1,
@@ -166,26 +181,27 @@ export async function sendDirectOffer(input: DirectOfferInput) {
     const decoded = await adminAuth.verifyIdToken(input.idToken);
     const customerId = decoded.uid;
 
-    // Hard guard: an artisan can never employ themselves
     if (customerId === input.artisanId) {
         throw new Error(
             "You cannot employ yourself or send an offer to your own profile.",
         );
     }
-    if (!input.title.trim() || input.title.trim().length > 120) {
-        throw new Error("Enter a job title between 1 and 120 characters.");
+
+    const cleanTitle = sanitizeText(input.title, 120);
+    const cleanDesc = sanitizeText(input.description, 5000);
+
+    if (!cleanTitle || cleanTitle.length < 4) {
+        throw new Error("Enter a job title between 4 and 120 characters.");
     }
-    if (!input.description.trim() && !input.mediaUrl) {
+    if (!cleanDesc && !input.mediaUrl) {
         throw new Error("Please write a description or upload a photo/video.");
     }
-    if (input.description.trim().length > 5000) {
-        throw new Error(
-            "Please keep the job description under 5,000 characters.",
-        );
-    }
-    if (!input.city.trim() || !input.suburb.trim()) {
-        throw new Error("Please provide the job city and suburb.");
-    }
+
+    const locErr = validateSALocation(input.city, input.suburb);
+    if (locErr) throw new Error(locErr);
+    const canonicalCity = findCanonicalSACity(input.city)!;
+    const canonicalSuburb = findCanonicalSASuburb(canonicalCity, input.suburb)!;
+
     if (!ALLOWED_TRADES.has(input.trade)) {
         throw new Error("Please choose a valid service category.");
     }
@@ -194,7 +210,7 @@ export async function sendDirectOffer(input: DirectOfferInput) {
         input.budget < 0 ||
         input.budget > 100_000_000
     ) {
-        throw new Error("Please enter a valid budget amount.");
+        throw new Error("Please enter a valid numeric budget amount.");
     }
     validateMediaUrl(input.mediaUrl);
 
@@ -213,6 +229,7 @@ export async function sendDirectOffer(input: DirectOfferInput) {
             .select({
                 userId: artisanProfiles.userId,
                 trade: artisanProfiles.trade,
+                isVerified: artisanProfiles.isVerified,
             })
             .from(artisanProfiles)
             .where(eq(artisanProfiles.userId, input.artisanId))
@@ -231,6 +248,11 @@ export async function sendDirectOffer(input: DirectOfferInput) {
     if (!artisanProfile[0]) {
         throw new Error("This artisan profile is no longer available.");
     }
+    if (!artisanProfile[0].isVerified) {
+        throw new Error(
+            "This artisan or business is still pending SkillFinder verification and cannot accept direct offers yet.",
+        );
+    }
 
     const chosenTrade = input.trade || artisanProfile[0].trade;
     const isSmallJob = input.isSmallJob ?? isSmallJobTrade(chosenTrade);
@@ -240,11 +262,11 @@ export async function sendDirectOffer(input: DirectOfferInput) {
         assignedArtisanId: input.artisanId,
         trade: chosenTrade,
         isSmallJob,
-        title: input.title.trim(),
-        description: input.description.trim() || "See attached photo/video.",
+        title: cleanTitle,
+        description: cleanDesc || "See attached photo/video.",
         budget: Math.floor(input.budget),
-        city: input.city.trim(),
-        suburb: input.suburb.trim(),
+        city: canonicalCity,
+        suburb: canonicalSuburb,
         mediaUrl: input.mediaUrl || null,
         mediaType: input.mediaType || null,
         status: "pending",
@@ -259,9 +281,9 @@ export async function sendDirectOffer(input: DirectOfferInput) {
     if (artisan[0]?.email) {
         await sendNotificationEmail({
             to: artisan[0].email,
-            subject: `New Direct Offer: ${input.title.trim()}`,
+            subject: `New Direct Offer: ${cleanTitle}`,
             heading: `Hi ${artisan[0].name}, you have a new job offer!`,
-            body: `A customer in ${input.suburb}, ${input.city} sent you a direct offer for "${input.title.trim()}" (Budget: R${input.budget}). Open My Jobs to accept or decline.`,
+            body: `A customer in ${canonicalSuburb}, ${canonicalCity} sent you a direct offer for "${cleanTitle}" (Budget: R${Math.floor(input.budget)}). Open My Jobs to accept or decline.`,
             ctaLabel: "View Offer in My Jobs",
         });
     }
@@ -276,26 +298,28 @@ export async function createPublicJob(input: PublicJobInput) {
     if (!ALLOWED_TRADES.has(input.trade)) {
         throw new Error("Please choose a valid service category.");
     }
-    if (!input.title.trim() || input.title.trim().length > 120) {
-        throw new Error("Enter a job title between 1 and 120 characters.");
+
+    const cleanTitle = sanitizeText(input.title, 120);
+    const cleanDesc = sanitizeText(input.description, 5000);
+
+    if (!cleanTitle || cleanTitle.length < 4) {
+        throw new Error("Enter a job title between 4 and 120 characters.");
     }
-    if (!input.description.trim() && !input.mediaUrl) {
+    if (!cleanDesc && !input.mediaUrl) {
         throw new Error("Please write a description or upload a photo/video.");
     }
-    if (input.description.trim().length > 5000) {
-        throw new Error(
-            "Please keep the job description under 5,000 characters.",
-        );
-    }
-    if (!input.city.trim() || !input.suburb.trim()) {
-        throw new Error("Please provide the job city and suburb.");
-    }
+
+    const locErr = validateSALocation(input.city, input.suburb);
+    if (locErr) throw new Error(locErr);
+    const canonicalCity = findCanonicalSACity(input.city)!;
+    const canonicalSuburb = findCanonicalSASuburb(canonicalCity, input.suburb)!;
+
     if (
         !Number.isFinite(input.budget) ||
         input.budget < 0 ||
         input.budget > 100_000_000
     ) {
-        throw new Error("Please enter a valid budget amount.");
+        throw new Error("Please enter a valid numeric budget amount.");
     }
     validateMediaUrl(input.mediaUrl);
 
@@ -327,11 +351,11 @@ export async function createPublicJob(input: PublicJobInput) {
         assignedArtisanId: null,
         trade: input.trade,
         isSmallJob,
-        title: input.title.trim(),
-        description: input.description.trim() || "See attached photo/video.",
+        title: cleanTitle,
+        description: cleanDesc || "See attached photo/video.",
         budget: input.budget > 0 ? Math.floor(input.budget) : null,
-        city: input.city.trim(),
-        suburb: input.suburb.trim(),
+        city: canonicalCity,
+        suburb: canonicalSuburb,
         mediaUrl: input.mediaUrl || null,
         mediaType: input.mediaType || null,
         status: "open",
@@ -376,6 +400,7 @@ export async function getDashboardOffers(idToken: string) {
                 isBusiness: artisanProfiles.isBusiness,
                 businessName: artisanProfiles.businessName,
                 defaultTeamSize: artisanProfiles.defaultTeamSize,
+                isVerified: artisanProfiles.isVerified,
             })
             .from(artisanProfiles)
             .where(eq(artisanProfiles.userId, uid))
@@ -383,6 +408,7 @@ export async function getDashboardOffers(idToken: string) {
     ]);
 
     const isArtisan = artisanCheck.length > 0;
+    const isVerified = artisanCheck[0]?.isVerified ?? false;
     const artisanCity =
         artisanCheck[0]?.city || currentUserRows[0]?.city || null;
 
@@ -409,6 +435,8 @@ export async function getDashboardOffers(idToken: string) {
         mediaType: jobs.mediaType,
         additionalPeopleCount: jobs.additionalPeopleCount,
         crewNotes: jobs.crewNotes,
+        createdAt: jobs.createdAt,
+        completedAt: jobs.completedAt,
         customerId: jobs.customerId,
         assignedArtisanId: jobs.assignedArtisanId,
         customerName: customerUser.name,
@@ -422,11 +450,11 @@ export async function getDashboardOffers(idToken: string) {
         artisanLastSeenAt: artisanUser.lastSeenAt,
         artisanIsBusiness: assignedArtisanProfile.isBusiness,
         artisanBusinessName: assignedArtisanProfile.businessName,
+        artisanIsVerified: assignedArtisanProfile.isVerified,
         reviewRating: reviews.rating,
     };
 
-    // Always return ALL direct requests assigned to the artisan (never hidden by city spelling)
-    const myJobs = await db
+    const allMyJobs = await db
         .select(jobSelection)
         .from(jobs)
         .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
@@ -439,8 +467,15 @@ export async function getDashboardOffers(idToken: string) {
         .where(or(eq(jobs.assignedArtisanId, uid), eq(jobs.customerId, uid)))
         .orderBy(desc(jobs.id));
 
-    let openJobs: typeof myJobs = [];
-    let otherOpenJobs: typeof myJobs = [];
+    // Keep latest 7 visible; older records remain safely archived in Neon for Admin
+    const visibleMyJobs = allMyJobs.slice(0, MAX_VISIBLE_DASHBOARD_ACTIVITIES);
+    const archivedJobsCount = Math.max(
+        allMyJobs.length - MAX_VISIBLE_DASHBOARD_ACTIVITIES,
+        0,
+    );
+
+    let openJobs: typeof allMyJobs = [];
+    let otherOpenJobs: typeof allMyJobs = [];
 
     if (isArtisan) {
         const allAvailableOpenJobs = await db
@@ -461,7 +496,7 @@ export async function getDashboardOffers(idToken: string) {
                 ),
             )
             .orderBy(desc(jobs.id))
-            .limit(40);
+            .limit(20);
 
         const cityNeedle = (artisanCity || "").trim().toLowerCase();
         if (cityNeedle) {
@@ -481,11 +516,18 @@ export async function getDashboardOffers(idToken: string) {
         } else {
             openJobs = allAvailableOpenJobs;
         }
+
+        openJobs = openJobs.slice(0, MAX_VISIBLE_DASHBOARD_ACTIVITIES);
+        otherOpenJobs = otherOpenJobs.slice(
+            0,
+            MAX_VISIBLE_DASHBOARD_ACTIVITIES,
+        );
     }
 
     return {
         uid,
         isArtisan,
+        isVerified,
         isBusiness: artisanCheck[0]?.isBusiness ?? false,
         businessName: artisanCheck[0]?.businessName || null,
         artisanDefaultTeamSize: artisanCheck[0]?.defaultTeamSize ?? 1,
@@ -503,7 +545,8 @@ export async function getDashboardOffers(idToken: string) {
             completedJobs: artisanCheck[0]?.completedJobs ?? 0,
             totalReviews,
         },
-        jobs: myJobs,
+        jobs: visibleMyJobs,
+        archivedJobsCount,
         openJobs,
         otherOpenJobs,
     };
@@ -520,6 +563,19 @@ export async function updateOfferStatus(
 
     if (newStatus !== "accepted" && newStatus !== "declined") {
         throw new Error("Invalid job status.");
+    }
+
+    if (newStatus === "accepted") {
+        const [artisan] = await db
+            .select({ isVerified: artisanProfiles.isVerified })
+            .from(artisanProfiles)
+            .where(eq(artisanProfiles.userId, uid))
+            .limit(1);
+        if (!artisan?.isVerified) {
+            throw new Error(
+                "Your account must be verified by SkillFinder before accepting jobs.",
+            );
+        }
     }
 
     const { additionalPeopleCount, crewNotes, crewEmailText } =
@@ -587,7 +643,10 @@ export async function claimOpenJob(
     const uid = decoded.uid;
 
     const artisan = await db
-        .select({ userId: artisanProfiles.userId })
+        .select({
+            userId: artisanProfiles.userId,
+            isVerified: artisanProfiles.isVerified,
+        })
         .from(artisanProfiles)
         .where(eq(artisanProfiles.userId, uid))
         .limit(1);
@@ -595,11 +654,15 @@ export async function claimOpenJob(
     if (artisan.length === 0) {
         throw new Error("Only registered artisans can accept open jobs.");
     }
+    if (!artisan[0].isVerified) {
+        throw new Error(
+            "Your profile is pending verification. Once SkillFinder verifies your account, you can accept posted customer jobs.",
+        );
+    }
 
     const { additionalPeopleCount, crewNotes, crewEmailText } =
         normalizeCrewInput(crew);
 
-    // Hard guard: ne(jobs.customerId, uid) ensures an artisan can never claim their own job
     const updated = await db
         .update(jobs)
         .set({
@@ -634,8 +697,8 @@ export async function claimOpenJob(
         await sendNotificationEmail({
             to: customer[0].email,
             subject: `Artisan Found: ${updated[0].title}`,
-            heading: "An artisan accepted your job!",
-            body: `A local artisan accepted "${updated[0].title}". ${crewEmailText} Open My Requests to chat with them on WhatsApp.`,
+            heading: "A verified artisan accepted your job!",
+            body: `A verified local pro accepted "${updated[0].title}". ${crewEmailText} Open My Requests to chat with them on WhatsApp.`,
             ctaLabel: "Open My Requests",
         });
     }
@@ -691,9 +754,7 @@ export async function confirmJobCompletionAndRate(input: {
     const decoded = await adminAuth.verifyIdToken(input.idToken);
     const customerId = decoded.uid;
 
-    if ((input.comment || "").trim().length > 2000) {
-        throw new Error("Please keep your review under 2,000 characters.");
-    }
+    const cleanComment = sanitizeText(input.comment || "", 2000) || null;
 
     const [job] = await db
         .select()
@@ -711,9 +772,10 @@ export async function confirmJobCompletionAndRate(input: {
         throw new Error("No valid artisan is assigned to this job.");
     }
 
+    const completedAt = new Date();
     await db
         .update(jobs)
-        .set({ status: "completed" })
+        .set({ status: "completed", completedAt })
         .where(eq(jobs.id, input.jobId));
 
     const validRating =
@@ -737,7 +799,7 @@ export async function confirmJobCompletionAndRate(input: {
                 artisanId: job.assignedArtisanId,
                 customerId,
                 rating: validRating,
-                comment: input.comment?.trim() || null,
+                comment: cleanComment,
             });
         }
     }
@@ -763,7 +825,12 @@ export async function confirmJobCompletionAndRate(input: {
         });
     }
 
-    return { success: true, status: "completed" as const, stats };
+    return {
+        success: true,
+        status: "completed" as const,
+        completedAt,
+        stats,
+    };
 }
 
 export async function submitJobReview(
@@ -778,9 +845,7 @@ export async function submitJobReview(
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
         throw new Error("Rating must be a whole number between 1 and 5 stars.");
     }
-    if ((comment || "").trim().length > 2000) {
-        throw new Error("Please keep your review under 2,000 characters.");
-    }
+    const cleanComment = sanitizeText(comment || "", 2000) || null;
 
     const [job] = await db
         .select({
@@ -817,7 +882,7 @@ export async function submitJobReview(
         artisanId: job.assignedArtisanId,
         customerId,
         rating,
-        comment: comment?.trim() || null,
+        comment: cleanComment,
     });
 
     const stats = await recalculateArtisanStats(job.assignedArtisanId);

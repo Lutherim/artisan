@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { db } from "@/db";
+import { db, withDbRetry } from "@/db";
 import { users, artisanProfiles, jobs } from "@/db/schema";
 import { eq, ilike, and, or, desc, isNull } from "drizzle-orm";
 import CustomerLocationSync from "@/components/CustomerLocationSync";
@@ -7,9 +7,11 @@ import ImageWithFallback from "@/components/ImageWithFallback";
 import UserAvatarWithStatus, {
     OnlineStatusPill,
 } from "@/components/UserAvatarWithStatus";
+import VerifiedBadge from "@/components/VerifiedBadge";
 import RevealOnScroll from "@/components/RevealOnScroll";
 import { getTradeCoverPlaceholder } from "@/lib/placeholders";
 import { STANDARD_TRADES, SMALL_JOB_CATEGORIES } from "@/lib/trades";
+import { parseAdditionalTrades } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +29,7 @@ interface ArtisanCardData {
     id: string;
     name: string;
     trade: string;
+    additionalTrades: string | null;
     city: string;
     suburb: string;
     avgRating: number;
@@ -37,6 +40,21 @@ interface ArtisanCardData {
     isBusiness: boolean;
     businessName: string | null;
     defaultTeamSize: number;
+    isVerified: boolean;
+}
+
+interface OpenJobCardData {
+    id: number;
+    title: string;
+    description: string;
+    trade: string;
+    isSmallJob: boolean;
+    budget: number | null;
+    city: string;
+    suburb: string;
+    customerName: string;
+    customerAvatarUrl: string | null;
+    customerLastSeenAt: Date | null;
 }
 
 function ArtisanCard({ artisan }: { artisan: ArtisanCardData }) {
@@ -44,13 +62,14 @@ function ArtisanCard({ artisan }: { artisan: ArtisanCardData }) {
         artisan.isBusiness && artisan.businessName
             ? artisan.businessName
             : artisan.name;
+    const extraTrades = parseAdditionalTrades(artisan.additionalTrades);
 
     return (
         <Link
             href={`/artisans/${artisan.id}`}
-            className="group bg-white border border-olive/15 hover:border-olive/45 hover:shadow-md rounded-2xl p-5 shadow-sm transition-all duration-300 flex flex-col justify-between space-y-4 h-full"
+            className="group bg-white border border-olive/15 hover:border-olive/45 hover:shadow-md rounded-2xl p-4 sm:p-5 shadow-sm transition-all duration-300 flex flex-col justify-between space-y-4 h-full"
         >
-            <div className="space-y-4">
+            <div className="space-y-3.5">
                 <div className="relative">
                     <ImageWithFallback
                         src={artisan.coverImageUrl || artisan.avatarUrl}
@@ -58,7 +77,7 @@ function ArtisanCard({ artisan }: { artisan: ArtisanCardData }) {
                         alt={`${artisan.trade} work by ${displayName}`}
                         className="aspect-[16/10] w-full rounded-xl"
                     />
-                    <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
+                    <div className="absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-1.5">
                         {artisan.isBusiness ? (
                             <span className="text-[10px] font-bold uppercase tracking-wider bg-white/95 text-[#9A631E] px-2.5 py-1 rounded-full shadow-xs">
                                 Business • Team of {artisan.defaultTeamSize}
@@ -82,14 +101,38 @@ function ArtisanCard({ artisan }: { artisan: ArtisanCardData }) {
                                 size="sm"
                             />
                             <div className="min-w-0">
-                                <h3 className="font-serif font-semibold text-base group-hover:text-olive transition truncate">
-                                    {displayName}
-                                </h3>
-                                <p className="text-xs font-medium text-olive bg-sage/70 inline-block px-2.5 py-0.5 rounded-full mt-1">
-                                    {artisan.trade}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <h3 className="font-serif font-semibold text-base group-hover:text-olive transition truncate">
+                                        {displayName}
+                                    </h3>
+                                    {artisan.isVerified && (
+                                        <VerifiedBadge
+                                            showLabel={false}
+                                            size="sm"
+                                        />
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1 mt-1">
+                                    <span className="text-[11px] font-semibold text-olive bg-sage/80 px-2.5 py-0.5 rounded-full">
+                                        {artisan.trade}
+                                    </span>
+                                    {extraTrades.slice(0, 2).map((extra) => (
+                                        <span
+                                            key={extra}
+                                            className="text-[10px] font-medium text-charcoal/75 bg-linen border border-olive/15 px-2 py-0.5 rounded-full"
+                                        >
+                                            +{extra}
+                                        </span>
+                                    ))}
+                                    {extraTrades.length > 2 && (
+                                        <span className="text-[10px] font-medium text-olive">
+                                            +{extraTrades.length - 2} more
+                                        </span>
+                                    )}
+                                </div>
                             </div>
                         </div>
+
                         <div className="text-right shrink-0">
                             <span className="text-sm font-semibold text-[#C88A3B] block">
                                 {artisan.avgRating > 0
@@ -110,7 +153,7 @@ function ArtisanCard({ artisan }: { artisan: ArtisanCardData }) {
             </div>
 
             <div className="pt-3 border-t border-olive/10">
-                <span className="w-full inline-flex items-center justify-center min-h-[38px] rounded-xl bg-sage/60 group-hover:bg-olive text-olive group-hover:text-white text-xs font-semibold transition">
+                <span className="w-full inline-flex items-center justify-center min-h-[40px] rounded-xl bg-sage/60 group-hover:bg-olive text-olive group-hover:text-white text-xs font-semibold transition">
                     View Full Profile &amp; Gallery →
                 </span>
             </div>
@@ -130,17 +173,23 @@ export default async function HomePage({ searchParams }: HomeProps) {
     const tradeFilter =
         params.trade && params.trade !== "All Trades" ? params.trade : "";
 
-    const artisanConditions = [];
+    const artisanConditions = [eq(artisanProfiles.isVerified, true)];
+
     if (cityFilter) {
         artisanConditions.push(
             or(
                 ilike(artisanProfiles.city, `%${cityFilter}%`),
                 ilike(artisanProfiles.suburb, `%${cityFilter}%`),
-            ),
+            )!,
         );
     }
     if (tradeFilter) {
-        artisanConditions.push(eq(artisanProfiles.trade, tradeFilter));
+        artisanConditions.push(
+            or(
+                eq(artisanProfiles.trade, tradeFilter),
+                ilike(artisanProfiles.additionalTrades, `%${tradeFilter}%`),
+            )!,
+        );
     }
     if (typeFilter === "business") {
         artisanConditions.push(eq(artisanProfiles.isBusiness, true));
@@ -153,8 +202,9 @@ export default async function HomePage({ searchParams }: HomeProps) {
                 ilike(users.name, `%${queryFilter}%`),
                 ilike(artisanProfiles.businessName, `%${queryFilter}%`),
                 ilike(artisanProfiles.trade, `%${queryFilter}%`),
+                ilike(artisanProfiles.additionalTrades, `%${queryFilter}%`),
                 ilike(artisanProfiles.bio, `%${queryFilter}%`),
-            ),
+            )!,
         );
     }
 
@@ -187,6 +237,7 @@ export default async function HomePage({ searchParams }: HomeProps) {
         id: users.id,
         name: users.name,
         trade: artisanProfiles.trade,
+        additionalTrades: artisanProfiles.additionalTrades,
         city: artisanProfiles.city,
         suburb: artisanProfiles.suburb,
         avgRating: artisanProfiles.avgRating,
@@ -197,6 +248,7 @@ export default async function HomePage({ searchParams }: HomeProps) {
         isBusiness: artisanProfiles.isBusiness,
         businessName: artisanProfiles.businessName,
         defaultTeamSize: artisanProfiles.defaultTeamSize,
+        isVerified: artisanProfiles.isVerified,
     };
 
     const openJobSelect = {
@@ -213,49 +265,65 @@ export default async function HomePage({ searchParams }: HomeProps) {
         customerLastSeenAt: users.lastSeenAt,
     };
 
-    const [
-        localArtisans,
-        topGlobalArtisans,
-        filteredOpenJobs,
-        allRecentOpenJobs,
-    ] = await Promise.all([
-        db
-            .select(artisanSelect)
-            .from(artisanProfiles)
-            .innerJoin(users, eq(artisanProfiles.userId, users.id))
-            .where(
-                artisanConditions.length > 0
-                    ? and(...artisanConditions)
-                    : undefined,
-            )
-            .orderBy(
-                desc(artisanProfiles.avgRating),
-                desc(artisanProfiles.completedJobs),
-            ),
-        db
-            .select(artisanSelect)
-            .from(artisanProfiles)
-            .innerJoin(users, eq(artisanProfiles.userId, users.id))
-            .orderBy(
-                desc(artisanProfiles.avgRating),
-                desc(artisanProfiles.completedJobs),
-            )
-            .limit(6),
-        db
-            .select(openJobSelect)
-            .from(jobs)
-            .innerJoin(users, eq(jobs.customerId, users.id))
-            .where(and(...filteredJobConditions))
-            .orderBy(desc(jobs.id))
-            .limit(9),
-        db
-            .select(openJobSelect)
-            .from(jobs)
-            .innerJoin(users, eq(jobs.customerId, users.id))
-            .where(and(eq(jobs.status, "open"), isNull(jobs.assignedArtisanId)))
-            .orderBy(desc(jobs.id))
-            .limit(9),
-    ]);
+    let localArtisans: ArtisanCardData[] = [];
+    let topGlobalArtisans: ArtisanCardData[] = [];
+    let filteredOpenJobs: OpenJobCardData[] = [];
+    let allRecentOpenJobs: OpenJobCardData[] = [];
+    let dbUnavailable = false;
+
+    try {
+        [
+            localArtisans,
+            topGlobalArtisans,
+            filteredOpenJobs,
+            allRecentOpenJobs,
+        ] = await withDbRetry(() =>
+            Promise.all([
+                db
+                    .select(artisanSelect)
+                    .from(artisanProfiles)
+                    .innerJoin(users, eq(artisanProfiles.userId, users.id))
+                    .where(and(...artisanConditions))
+                    .orderBy(
+                        desc(artisanProfiles.avgRating),
+                        desc(artisanProfiles.completedJobs),
+                    )
+                    .limit(24),
+                db
+                    .select(artisanSelect)
+                    .from(artisanProfiles)
+                    .innerJoin(users, eq(artisanProfiles.userId, users.id))
+                    .where(eq(artisanProfiles.isVerified, true))
+                    .orderBy(
+                        desc(artisanProfiles.avgRating),
+                        desc(artisanProfiles.completedJobs),
+                    )
+                    .limit(6),
+                db
+                    .select(openJobSelect)
+                    .from(jobs)
+                    .innerJoin(users, eq(jobs.customerId, users.id))
+                    .where(and(...filteredJobConditions))
+                    .orderBy(desc(jobs.id))
+                    .limit(7),
+                db
+                    .select(openJobSelect)
+                    .from(jobs)
+                    .innerJoin(users, eq(jobs.customerId, users.id))
+                    .where(
+                        and(
+                            eq(jobs.status, "open"),
+                            isNull(jobs.assignedArtisanId),
+                        ),
+                    )
+                    .orderBy(desc(jobs.id))
+                    .limit(7),
+            ]),
+        );
+    } catch (err) {
+        console.error("HomePage DB load error:", err);
+        dbUnavailable = true;
+    }
 
     const displayedOpenJobs =
         filteredOpenJobs.length > 0 ? filteredOpenJobs : allRecentOpenJobs;
@@ -286,42 +354,51 @@ export default async function HomePage({ searchParams }: HomeProps) {
                 showAll={showAll}
             />
 
+            {dbUnavailable && (
+                <div className="max-w-5xl mx-auto px-4 pt-6">
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs sm:text-sm text-amber-900">
+                        We&apos;re reconnecting to the live directory. Please
+                        refresh in a moment.
+                    </div>
+                </div>
+            )}
+
             {/* Hero Section */}
-            <section className="max-w-5xl mx-auto px-4 pt-10 pb-6 space-y-5">
-                <span className="inline-block text-xs font-semibold uppercase tracking-wider text-olive bg-sage px-3 py-1 rounded-full">
-                    Trusted Local Artisans &amp; Trade Businesses
+            <section className="max-w-5xl mx-auto px-4 pt-8 sm:pt-10 pb-6 space-y-5">
+                <span className="inline-block text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-olive bg-sage px-3 py-1 rounded-full">
+                    Verified Local Artisans &amp; Trade Businesses
                 </span>
 
-                <div className="max-w-2xl space-y-2">
-                    <h1 className="font-serif text-3xl sm:text-4xl font-bold tracking-tight">
+                <div className="max-w-2xl space-y-2.5">
+                    <h1 className="font-serif text-2xl sm:text-4xl font-bold tracking-tight leading-tight">
                         {cityFilter
-                            ? `Trusted artisans & businesses in ${cityFilter}.`
-                            : "Find top-rated artisans & businesses in your area."}
+                            ? `Verified artisans & businesses in ${cityFilter}.`
+                            : "Find verified artisans & trade businesses near you."}
                     </h1>
                     <p className="text-charcoal/75 text-sm sm:text-base leading-relaxed">
-                        Browse verified solo artisans and registered trade
-                        businesses near you, check who is online right now, view
-                        real before-and-after proof, and connect directly on
-                        WhatsApp.
+                        Browse vetted solo artisans and registered trade
+                        companies in South Africa, check who is online right
+                        now, compare real before-and-after proof, and connect
+                        directly on WhatsApp.
                     </p>
                 </div>
 
-                <div className="flex flex-wrap gap-3">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 sm:gap-3">
                     <Link
                         href="/post-job"
-                        className="inline-flex items-center justify-center min-h-[44px] bg-olive hover:bg-olive-dark text-white font-semibold px-5 py-2.5 rounded-xl text-sm transition shadow-xs"
+                        className="w-full sm:w-auto inline-flex items-center justify-center min-h-[44px] bg-olive hover:bg-olive-dark text-white font-semibold px-5 py-2.5 rounded-xl text-sm transition shadow-xs"
                     >
                         + Post a Job
                     </Link>
                     <a
                         href="#artisans"
-                        className="inline-flex items-center justify-center min-h-[44px] bg-white hover:bg-sage/40 border border-olive/20 text-charcoal font-medium px-5 py-2.5 rounded-xl text-sm transition"
+                        className="w-full sm:w-auto inline-flex items-center justify-center min-h-[44px] bg-white hover:bg-sage/40 border border-olive/20 text-charcoal font-medium px-5 py-2.5 rounded-xl text-sm transition"
                     >
-                        Browse Profiles
+                        Browse Verified Profiles
                     </a>
                     <a
                         href="#open-jobs"
-                        className="inline-flex items-center justify-center min-h-[44px] bg-white hover:bg-sage/40 border border-olive/20 text-olive font-semibold px-5 py-2.5 rounded-xl text-sm transition"
+                        className="w-full sm:w-auto inline-flex items-center justify-center min-h-[44px] bg-white hover:bg-sage/40 border border-olive/20 text-olive font-semibold px-5 py-2.5 rounded-xl text-sm transition"
                     >
                         Posted Jobs ({displayedOpenJobs.length})
                     </a>
@@ -331,12 +408,12 @@ export default async function HomePage({ searchParams }: HomeProps) {
             {/* Search & Quick Profile-Type Filter Bar */}
             <section
                 id="artisans"
-                className="max-w-5xl mx-auto px-4 py-5 space-y-3"
+                className="max-w-5xl mx-auto px-4 py-4 sm:py-5 space-y-3"
             >
                 <form
                     method="GET"
                     action="/"
-                    className="bg-white border border-olive/15 rounded-2xl p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
+                    className="bg-white border border-olive/15 rounded-2xl p-3.5 sm:p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
                 >
                     {typeFilter !== "all" && (
                         <input type="hidden" name="type" value={typeFilter} />
@@ -346,7 +423,7 @@ export default async function HomePage({ searchParams }: HomeProps) {
                         type="text"
                         name="q"
                         defaultValue={queryFilter}
-                        placeholder="Search name, business or keyword..."
+                        placeholder="Search name, business or skill..."
                         className="min-h-[44px] rounded-xl border border-olive/20 bg-linen/40 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-olive"
                     />
 
@@ -392,7 +469,7 @@ export default async function HomePage({ searchParams }: HomeProps) {
                         {hasActiveFilter && (
                             <Link
                                 href="/?show=all"
-                                className="px-4 min-h-[44px] rounded-xl border border-olive/20 text-sm text-charcoal/70 hover:bg-sage/40 transition flex items-center"
+                                className="px-4 min-h-[44px] rounded-xl border border-olive/20 text-sm text-charcoal/70 hover:bg-sage/40 transition flex items-center justify-center"
                             >
                                 All
                             </Link>
@@ -400,14 +477,14 @@ export default async function HomePage({ searchParams }: HomeProps) {
                     </div>
                 </form>
 
-                {/* Quick Filter Tabs for Customers */}
+                {/* Quick Filter Tabs */}
                 <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-medium text-charcoal/65 mr-1">
                         Show:
                     </span>
                     {(
                         [
-                            { id: "all", label: "All Artisans & Businesses" },
+                            { id: "all", label: "All Verified Pros" },
                             { id: "artisan", label: "Solo Artisans" },
                             { id: "business", label: "Trade Businesses" },
                         ] as const
@@ -427,13 +504,13 @@ export default async function HomePage({ searchParams }: HomeProps) {
                 </div>
             </section>
 
-            {/* 1. ARTISANS & BUSINESSES IN YOUR AREA FIRST */}
+            {/* 1. VERIFIED ARTISANS & BUSINESSES */}
             <section className="max-w-5xl mx-auto px-4 pb-10">
-                <div className="flex items-center justify-between mb-4">
-                    <h2 className="font-serif text-xl font-bold">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                    <h2 className="font-serif text-lg sm:text-xl font-bold">
                         {cityFilter
-                            ? `Artisans & Businesses in ${cityFilter} (${localArtisans.length})`
-                            : `Available Artisans & Businesses (${localArtisans.length})`}
+                            ? `Verified Pros in ${cityFilter} (${localArtisans.length})`
+                            : `Verified Artisans & Businesses (${localArtisans.length})`}
                     </h2>
                     {cityFilter && (
                         <span className="text-xs font-semibold text-olive bg-sage px-2.5 py-1 rounded-full">
@@ -443,9 +520,10 @@ export default async function HomePage({ searchParams }: HomeProps) {
                 </div>
 
                 {localArtisans.length === 0 ? (
-                    <div className="bg-white border border-olive/15 rounded-2xl p-8 text-center space-y-2">
+                    <div className="bg-white border border-olive/15 rounded-2xl p-6 sm:p-8 text-center space-y-2">
                         <p className="font-medium text-charcoal">
-                            No artisans or businesses matched this filter yet.
+                            No verified artisans or businesses matched this
+                            filter yet.
                         </p>
                         <p className="text-sm text-charcoal/65">
                             Try{" "}
@@ -455,14 +533,14 @@ export default async function HomePage({ searchParams }: HomeProps) {
                             >
                                 viewing all areas
                             </Link>{" "}
-                            or post a job on the{" "}
+                            or{" "}
                             <Link
                                 href="/post-job"
                                 className="text-olive underline font-medium"
                             >
-                                job board
-                            </Link>
-                            .
+                                post a job
+                            </Link>{" "}
+                            so verified local pros can accept it.
                         </p>
                     </div>
                 ) : (
@@ -479,30 +557,30 @@ export default async function HomePage({ searchParams }: HomeProps) {
                 )}
             </section>
 
-            {/* 2. OPEN CUSTOMER JOBS POSTED (Always Visible on Home for Artisans & Businesses) */}
+            {/* 2. OPEN CUSTOMER JOBS POSTED */}
             <section id="open-jobs" className="max-w-5xl mx-auto px-4 pb-12">
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <div>
-                        <h2 className="font-serif text-xl font-bold">
+                        <h2 className="font-serif text-lg sm:text-xl font-bold">
                             {cityFilter && !showingFallbackJobs
                                 ? `Open Customer Jobs in ${cityFilter} (${displayedOpenJobs.length})`
                                 : `Latest Open Customer Jobs (${displayedOpenJobs.length})`}
                         </h2>
                         <p className="text-xs text-charcoal/65 mt-0.5">
-                            Are you an artisan or trade business? Open My Jobs
-                            to accept posted work and confirm your arrival crew.
+                            Verified artisans and trade businesses can accept
+                            posted jobs directly from My Jobs.
                         </p>
                     </div>
                     <Link
                         href="/dashboard"
-                        className="inline-flex items-center justify-center min-h-[38px] px-4 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
+                        className="w-full sm:w-auto inline-flex items-center justify-center min-h-[40px] px-4 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
                     >
                         Open My Jobs →
                     </Link>
                 </div>
 
                 {displayedOpenJobs.length === 0 ? (
-                    <div className="bg-white border border-olive/15 rounded-2xl p-8 text-center space-y-2">
+                    <div className="bg-white border border-olive/15 rounded-2xl p-6 sm:p-8 text-center space-y-2">
                         <p className="font-medium text-charcoal">
                             No open customer jobs posted right now.
                         </p>
@@ -514,7 +592,7 @@ export default async function HomePage({ searchParams }: HomeProps) {
                             >
                                 Post a job here
                             </Link>{" "}
-                            so local artisans can accept it.
+                            for verified local pros.
                         </p>
                     </div>
                 ) : (
@@ -561,18 +639,18 @@ export default async function HomePage({ searchParams }: HomeProps) {
                                                 }
                                                 size="sm"
                                             />
-                                            <div className="text-xs text-charcoal/70 leading-snug">
-                                                <p className="font-medium text-charcoal">
+                                            <div className="text-xs text-charcoal/70 leading-snug min-w-0">
+                                                <p className="font-medium text-charcoal truncate">
                                                     {job.customerName}
                                                 </p>
-                                                <p>
+                                                <p className="truncate">
                                                     {job.suburb}, {job.city}
                                                 </p>
                                             </div>
                                         </div>
                                     </div>
 
-                                    <div className="pt-3 border-t border-olive/10 flex items-center justify-between">
+                                    <div className="pt-3 border-t border-olive/10 flex items-center justify-between gap-2">
                                         <span className="text-sm font-semibold text-olive">
                                             R{job.budget ?? 0}
                                         </span>
@@ -590,15 +668,15 @@ export default async function HomePage({ searchParams }: HomeProps) {
                 )}
             </section>
 
-            {/* 3. TOP RATED ON SKILLFINDER */}
+            {/* 3. TOP RATED VERIFIED PROS */}
             {topGlobalArtisans.length > 0 && (
                 <section className="max-w-5xl mx-auto px-4 pb-12">
-                    <div className="flex items-center justify-between mb-4">
-                        <h2 className="font-serif text-xl font-bold">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                        <h2 className="font-serif text-lg sm:text-xl font-bold">
                             Top Rated on SkillFinder
                         </h2>
                         <span className="text-xs font-semibold text-[#C88A3B] bg-[#C88A3B]/15 px-2.5 py-1 rounded-full">
-                            App-Wide Leaders
+                            Verified Leaders
                         </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -617,13 +695,13 @@ export default async function HomePage({ searchParams }: HomeProps) {
             {/* 4. HOW SKILLFINDER WORKS */}
             <section
                 id="how-it-works"
-                className="bg-white border-y border-olive/15 py-12 px-4"
+                className="w-full bg-white/90 border-t border-olive/15 py-12 px-4"
             >
                 <div className="max-w-5xl mx-auto space-y-8">
                     <RevealOnScroll>
                         <div className="text-center max-w-xl mx-auto">
                             <span className="text-xs font-semibold uppercase tracking-wider text-olive bg-sage px-3 py-1 rounded-full">
-                                Simple, Safe &amp; Private
+                                Simple, Safe &amp; Verified
                             </span>
                             <h2 className="font-serif text-2xl font-bold mt-3">
                                 How SkillFinder Works
@@ -637,23 +715,23 @@ export default async function HomePage({ searchParams }: HomeProps) {
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
                         <RevealOnScroll delayMs={0}>
-                            <div className="bg-linen/60 border border-olive/10 rounded-2xl p-5 space-y-2 h-full">
+                            <div className="bg-linen/70 border border-olive/10 rounded-2xl p-5 space-y-2 h-full">
                                 <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-olive text-white text-xs font-bold">
                                     1
                                 </span>
                                 <h3 className="font-serif font-bold text-base">
-                                    Post or Pick a Local Pro
+                                    Post or Pick a Verified Pro
                                 </h3>
                                 <p className="text-xs text-charcoal/75 leading-relaxed">
-                                    Browse top-rated local artisans and trade
-                                    businesses, or post a public job—big or
-                                    small—with a photo or short video.
+                                    Browse vetted local artisans and businesses
+                                    by real South African towns, or post a big
+                                    or small job with photos or video.
                                 </p>
                             </div>
                         </RevealOnScroll>
 
                         <RevealOnScroll delayMs={80}>
-                            <div className="bg-linen/60 border border-olive/10 rounded-2xl p-5 space-y-2 h-full">
+                            <div className="bg-linen/70 border border-olive/10 rounded-2xl p-5 space-y-2 h-full">
                                 <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-olive text-white text-xs font-bold">
                                     2
                                 </span>
@@ -662,15 +740,14 @@ export default async function HomePage({ searchParams }: HomeProps) {
                                 </h3>
                                 <p className="text-xs text-charcoal/75 leading-relaxed">
                                     Phone numbers stay private until acceptance.
-                                    Pros confirm how many people are coming for
-                                    safety, then both sides unlock WhatsApp
-                                    chat.
+                                    Pros confirm exactly how many people are
+                                    arriving, then WhatsApp chat unlocks.
                                 </p>
                             </div>
                         </RevealOnScroll>
 
                         <RevealOnScroll delayMs={160}>
-                            <div className="bg-linen/60 border border-olive/10 rounded-2xl p-5 space-y-2 h-full">
+                            <div className="bg-linen/70 border border-olive/10 rounded-2xl p-5 space-y-2 h-full">
                                 <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-olive text-white text-xs font-bold">
                                     3
                                 </span>
@@ -678,9 +755,9 @@ export default async function HomePage({ searchParams }: HomeProps) {
                                     Verify Work &amp; Rate
                                 </h3>
                                 <p className="text-xs text-charcoal/75 leading-relaxed">
-                                    Track progress from Accepted to Completed,
-                                    verify the work is done, and leave an honest
-                                    star rating for your community.
+                                    Track progress from Accepted to Completed
+                                    with timestamps, verify the job is done, and
+                                    leave an honest rating for your community.
                                 </p>
                             </div>
                         </RevealOnScroll>
@@ -688,92 +765,191 @@ export default async function HomePage({ searchParams }: HomeProps) {
                 </div>
             </section>
 
-            {/* 5. FULL-WIDTH ABOUT SKILLFINDER (Contact Us 072 Card Removed) */}
-            <section id="about" className="w-full py-14 px-4">
-                <div className="max-w-5xl mx-auto">
+            {/* 5. FULL-WIDTH ABOUT US WITH LEFT-SIDE ICONS */}
+            <section
+                id="about"
+                className="w-full bg-white border-y border-olive/15 py-14 sm:py-16 px-4 sm:px-8 lg:px-14"
+            >
+                <div className="max-w-7xl mx-auto space-y-10">
                     <RevealOnScroll>
-                        <div className="bg-white border border-olive/15 rounded-3xl p-7 sm:p-10 shadow-sm space-y-8">
-                            <div className="space-y-3 max-w-3xl">
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                            <div className="lg:col-span-5 space-y-3">
                                 <span className="inline-block text-xs font-semibold uppercase tracking-wider text-olive bg-sage px-3 py-1 rounded-full">
                                     About SkillFinder
                                 </span>
-                                <h2 className="font-serif text-2xl sm:text-3xl font-bold text-charcoal">
-                                    Built to Connect Local Communities With
-                                    Skilled Hands You Can Trust.
+                                <h2 className="font-serif text-2xl sm:text-3xl lg:text-4xl font-bold text-charcoal leading-tight">
+                                    Connecting South African Homes With Verified
+                                    Hands You Can Trust.
                                 </h2>
-                                <p className="text-sm sm:text-base text-charcoal/80 leading-relaxed">
-                                    Finding a dependable plumber, electrician,
-                                    builder, carpenter, or handyman
-                                    shouldn&apos;t depend on guesswork or
-                                    endless phone calls. SkillFinder bridges the
-                                    gap between South African households and
-                                    hardworking local artisans and registered
-                                    trade businesses—for everything from full
-                                    home renovations down to small quick fixes
-                                    like repairing a sticking door or clearing a
-                                    blocked drain.
-                                </p>
-                                <p className="text-sm text-charcoal/75 leading-relaxed">
-                                    Every trade profile focuses on proof over
-                                    promises: real before-and-after project
-                                    photos and videos, verified customer
-                                    ratings, live online availability, and clear
-                                    communication on who is arriving at your
-                                    gate. Best of all, SkillFinder connects
-                                    households and tradespeople directly—with
-                                    zero middleman markups.
-                                </p>
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
-                                <div className="rounded-2xl bg-linen/70 border border-olive/10 p-4 space-y-1.5">
-                                    <p className="text-xs font-bold uppercase tracking-wider text-olive">
-                                        Real Proof of Work
-                                    </p>
-                                    <p className="text-xs text-charcoal/75 leading-relaxed">
-                                        Compare genuine before-and-after photos,
-                                        short videos, and verified completed job
-                                        counts before hiring.
-                                    </p>
-                                </div>
-
-                                <div className="rounded-2xl bg-linen/70 border border-olive/10 p-4 space-y-1.5">
-                                    <p className="text-xs font-bold uppercase tracking-wider text-olive">
-                                        Big Projects &amp; Small Fixes
-                                    </p>
-                                    <p className="text-xs text-charcoal/75 leading-relaxed">
-                                        Whether you need a roof installed or a
-                                        single hinge or leaking tap repaired,
-                                        post it and get help fast.
-                                    </p>
-                                </div>
-
-                                <div className="rounded-2xl bg-linen/70 border border-olive/10 p-4 space-y-1.5">
-                                    <p className="text-xs font-bold uppercase tracking-wider text-olive">
-                                        Safety &amp; Transparency
-                                    </p>
-                                    <p className="text-xs text-charcoal/75 leading-relaxed">
-                                        Know when pros are online, keep contact
-                                        details private until acceptance, and
-                                        see exact crew headcounts before
-                                        arrival.
-                                    </p>
-                                </div>
-
-                                <div className="rounded-2xl bg-linen/70 border border-olive/10 p-4 space-y-1.5">
-                                    <p className="text-xs font-bold uppercase tracking-wider text-[#9A631E]">
-                                        Growing Local Businesses
-                                    </p>
-                                    <p className="text-xs text-charcoal/75 leading-relaxed">
-                                        Both independent artisans and registered
-                                        trade companies get a clean public
-                                        showcase to win steady work in their
-                                        town.
-                                    </p>
-                                </div>
+                            <div className="lg:col-span-7 space-y-3.5 text-sm sm:text-base text-charcoal/80 leading-relaxed">
+                                <p>
+                                    Finding a dependable plumber, electrician,
+                                    carpenter, painter, builder, or handyman
+                                    should never depend on guesswork.
+                                    SkillFinder brings South African households
+                                    together with vetted local artisans and
+                                    registered trade businesses—covering
+                                    everything from full home projects down to
+                                    everyday small repairs like fixing a
+                                    sticking door or unblocking a drain.
+                                </p>
+                                <p className="text-sm text-charcoal/75">
+                                    Every trade profile on our public feed is
+                                    checked before going live and built around
+                                    real proof: genuine before-and-after photos
+                                    and videos, multi-skill listings, live
+                                    online availability, and upfront crew
+                                    headcounts so you always know who is coming
+                                    to your gate.
+                                </p>
                             </div>
                         </div>
                     </RevealOnScroll>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                        {/* 1. Real Proof of Work */}
+                        <RevealOnScroll delayMs={0}>
+                            <div className="rounded-2xl bg-linen/75 border border-olive/15 p-5 space-y-2.5 h-full hover:border-olive/35 transition">
+                                <div className="flex items-center gap-3">
+                                    <span className="w-10 h-10 rounded-xl bg-sage text-olive flex items-center justify-center shrink-0">
+                                        <svg
+                                            xmlns="http://www.w3.org/2000/svg"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="2"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            className="w-5 h-5"
+                                            aria-hidden="true"
+                                        >
+                                            <rect
+                                                x="3"
+                                                y="5"
+                                                width="18"
+                                                height="14"
+                                                rx="2"
+                                            />
+                                            <circle cx="8.5" cy="10" r="1.5" />
+                                            <path d="m21 15-4.5-4.5L9 18" />
+                                        </svg>
+                                    </span>
+                                    <h3 className="text-sm font-bold text-olive leading-snug">
+                                        Real Proof of Work
+                                    </h3>
+                                </div>
+                                <p className="text-xs text-charcoal/75 leading-relaxed">
+                                    Inspect authentic before-and-after photos,
+                                    project videos, and verified customer
+                                    ratings before you commit.
+                                </p>
+                            </div>
+                        </RevealOnScroll>
+
+                        {/* 2. Big Projects & Small Fixes */}
+                        <RevealOnScroll delayMs={70}>
+                            <div className="rounded-2xl bg-linen/75 border border-olive/15 p-5 space-y-2.5 h-full hover:border-olive/35 transition">
+                                <div className="flex items-center gap-3">
+                                    <span className="w-10 h-10 rounded-xl bg-sage text-olive flex items-center justify-center shrink-0">
+                                        <svg
+                                            xmlns="http://www.w3.org/2000/svg"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="2"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            className="w-5 h-5"
+                                            aria-hidden="true"
+                                        >
+                                            <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a2 2 0 1 0 2.8 2.8l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.2 2.2-2.8-2.8 2.2-2.2Z" />
+                                        </svg>
+                                    </span>
+                                    <h3 className="text-sm font-bold text-olive leading-snug">
+                                        Big Projects &amp; Small Fixes
+                                    </h3>
+                                </div>
+                                <p className="text-xs text-charcoal/75 leading-relaxed">
+                                    Hire multi-skilled pros for full
+                                    installations or quick household fixes like
+                                    locks, leaking taps, and blocked drains.
+                                </p>
+                            </div>
+                        </RevealOnScroll>
+
+                        {/* 3. Safety & Transparency */}
+                        <RevealOnScroll delayMs={140}>
+                            <div className="rounded-2xl bg-linen/75 border border-olive/15 p-5 space-y-2.5 h-full hover:border-olive/35 transition">
+                                <div className="flex items-center gap-3">
+                                    <span className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                                        <svg
+                                            xmlns="http://www.w3.org/2000/svg"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="2"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            className="w-5 h-5"
+                                            aria-hidden="true"
+                                        >
+                                            <path d="M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3Z" />
+                                            <path d="m9 12 2 2 4-4" />
+                                        </svg>
+                                    </span>
+                                    <h3 className="text-sm font-bold text-emerald-800 leading-snug">
+                                        Safety &amp; Transparency
+                                    </h3>
+                                </div>
+                                <p className="text-xs text-charcoal/75 leading-relaxed">
+                                    Only verified profiles appear on the feed,
+                                    live status shows who is online, and crew
+                                    size is confirmed before arrival.
+                                </p>
+                            </div>
+                        </RevealOnScroll>
+
+                        {/* 4. Growing Local Businesses */}
+                        <RevealOnScroll delayMs={210}>
+                            <div className="rounded-2xl bg-linen/75 border border-[#C88A3B]/25 p-5 space-y-2.5 h-full hover:border-[#C88A3B]/55 transition">
+                                <div className="flex items-center gap-3">
+                                    <span className="w-10 h-10 rounded-xl bg-[#C88A3B]/15 text-[#9A631E] flex items-center justify-center shrink-0">
+                                        <svg
+                                            xmlns="http://www.w3.org/2000/svg"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="2"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            className="w-5 h-5"
+                                            aria-hidden="true"
+                                        >
+                                            <rect
+                                                x="3"
+                                                y="7"
+                                                width="18"
+                                                height="13"
+                                                rx="2"
+                                            />
+                                            <path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                            <path d="M3 12h18" />
+                                        </svg>
+                                    </span>
+                                    <h3 className="text-sm font-bold text-[#9A631E] leading-snug">
+                                        Growing Local Businesses
+                                    </h3>
+                                </div>
+                                <p className="text-xs text-charcoal/75 leading-relaxed">
+                                    Both independent artisans and registered
+                                    trade companies get a dedicated showcase to
+                                    win steady work across their area.
+                                </p>
+                            </div>
+                        </RevealOnScroll>
+                    </div>
                 </div>
             </section>
         </main>
