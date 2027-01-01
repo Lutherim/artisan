@@ -1,17 +1,63 @@
 @import "tailwindcss";
 
-@theme {
+@theme inline {
     --color-linen: #faf8f5;
     --color-olive: #4a5d4e;
     --color-olive-dark: #38473b;
     --color-sage: #e8efe8;
     --color-ochre: #c88a3b;
     --color-charcoal: #1f2421;
+    --font-sans: var(--font-sans);
+    --font-serif: var(--font-serif);
 }
 
-body {
-    background-color: var(--color-linen);
-    color: var(--color-charcoal);
+@layer base {
+    body {
+        min-height: 100vh;
+        color: var(--color-charcoal);
+        background-color: var(--color-linen);
+        background-image:
+            radial-gradient(
+                circle at 8% 6%,
+                rgba(200, 138, 59, 0.11) 0%,
+                transparent 46%
+            ),
+            radial-gradient(
+                circle at 52% 18%,
+                rgba(180, 101, 42, 0.05) 0%,
+                transparent 44%
+            ),
+            radial-gradient(
+                circle at 92% 94%,
+                rgba(74, 93, 78, 0.11) 0%,
+                transparent 50%
+            ),
+            linear-gradient(
+                135deg,
+                rgba(200, 138, 59, 0.05) 0%,
+                rgba(180, 101, 42, 0.025) 50%,
+                rgba(74, 93, 78, 0.06) 100%
+            );
+        background-repeat: no-repeat;
+    }
+
+    button,
+    a,
+    input,
+    select,
+    textarea {
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    :focus-visible {
+        outline: 3px solid rgba(74, 93, 78, 0.35);
+        outline-offset: 2px;
+    }
+}
+
+/* Let the subtle body gradient show through every page's main wrapper */
+main.bg-linen {
+    background-color: transparent !important;
 }
 
 /* SkillFinder motion system: subtle, quick and accessible. */
@@ -117,19 +163,6 @@ body {
     animation: sf-shimmer 1.35s infinite;
 }
 
-button,
-a,
-input,
-select,
-textarea {
-    -webkit-tap-highlight-color: transparent;
-}
-
-:focus-visible {
-    outline: 3px solid rgba(74, 93, 78, 0.35);
-    outline-offset: 2px;
-}
-
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -139,37 +172,4 @@ textarea {
         scroll-behavior: auto !important;
         transition-duration: 0.01ms !important;
     }
-}
-/* Subtle SkillFinder logo gradient across all pages */
-body {
-    min-height: 100vh;
-    background-color: #f8f6f1;
-    background-image:
-        radial-gradient(
-            circle at 8% 6%,
-            rgba(200, 138, 59, 0.11) 0%,
-            transparent 46%
-        ),
-        radial-gradient(
-            circle at 52% 18%,
-            rgba(180, 101, 42, 0.05) 0%,
-            transparent 44%
-        ),
-        radial-gradient(
-            circle at 92% 94%,
-            rgba(74, 93, 78, 0.11) 0%,
-            transparent 50%
-        ),
-        linear-gradient(
-            135deg,
-            rgba(200, 138, 59, 0.05) 0%,
-            rgba(180, 101, 42, 0.025) 50%,
-            rgba(74, 93, 78, 0.06) 100%
-        );
-    background-repeat: no-repeat;
-}
-
-/* Let the subtle body gradient show through every page's <main> wrapper */
-main.bg-linen {
-    background-color: transparent !important;
 }
