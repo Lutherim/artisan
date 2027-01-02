@@ -3,12 +3,13 @@
 import { adminAuth } from "@/lib/firebase-admin";
 import { db } from "@/db";
 import { jobs, users, artisanProfiles, reviews } from "@/db/schema";
-import { eq, and, or, ne, desc, isNull, avg, count } from "drizzle-orm";
+import { eq, and, or, ne, lt, desc, isNull, avg, count } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { sendNotificationEmail } from "@/lib/email";
 import { ALLOWED_TRADES, isSmallJobTrade } from "@/lib/trades";
 import { sanitizeText, validateSALocation } from "@/lib/validation";
 import { findCanonicalSACity, findCanonicalSASuburb } from "@/lib/sa-locations";
+import { assertBurstLimit, assertJobCreationRateLimit } from "@/lib/rate-limit";
 
 interface DirectOfferInput {
     idToken: string;
@@ -187,6 +188,9 @@ export async function sendDirectOffer(input: DirectOfferInput) {
         );
     }
 
+    // Serverless-safe rate limiting before any heavy writes or emails
+    await assertJobCreationRateLimit(customerId);
+
     const cleanTitle = sanitizeText(input.title, 120);
     const cleanDesc = sanitizeText(input.description, 5000);
 
@@ -295,6 +299,9 @@ export async function createPublicJob(input: PublicJobInput) {
     const decoded = await adminAuth.verifyIdToken(input.idToken);
     const customerId = decoded.uid;
 
+    // Serverless-safe rate limiting
+    await assertJobCreationRateLimit(customerId);
+
     if (!ALLOWED_TRADES.has(input.trade)) {
         throw new Error("Please choose a valid service category.");
     }
@@ -369,7 +376,21 @@ export async function getDashboardOffers(idToken: string) {
     const uid = decoded.uid;
 
     const now = new Date();
-    await db.update(users).set({ lastSeenAt: now }).where(eq(users.id, uid));
+    const throttleCutoff = new Date(Date.now() - 150_000);
+
+    // Throttled presence write (only writes if older than 2.5 minutes)
+    await db
+        .update(users)
+        .set({ lastSeenAt: now })
+        .where(
+            and(
+                eq(users.id, uid),
+                or(
+                    isNull(users.lastSeenAt),
+                    lt(users.lastSeenAt, throttleCutoff),
+                ),
+            ),
+        );
 
     const customerUser = alias(users, "customer_user");
     const artisanUser = alias(users, "artisan_user");
@@ -378,48 +399,10 @@ export async function getDashboardOffers(idToken: string) {
         "assigned_artisan_profile",
     );
 
-    const [currentUserRows, artisanCheck] = await Promise.all([
-        db
-            .select({
-                name: users.name,
-                avatarUrl: users.avatarUrl,
-                lastSeenAt: users.lastSeenAt,
-                city: users.city,
-                suburb: users.suburb,
-            })
-            .from(users)
-            .where(eq(users.id, uid))
-            .limit(1),
-        db
-            .select({
-                trade: artisanProfiles.trade,
-                city: artisanProfiles.city,
-                suburb: artisanProfiles.suburb,
-                avgRating: artisanProfiles.avgRating,
-                completedJobs: artisanProfiles.completedJobs,
-                isBusiness: artisanProfiles.isBusiness,
-                businessName: artisanProfiles.businessName,
-                defaultTeamSize: artisanProfiles.defaultTeamSize,
-                isVerified: artisanProfiles.isVerified,
-            })
-            .from(artisanProfiles)
-            .where(eq(artisanProfiles.userId, uid))
-            .limit(1),
-    ]);
-
-    const isArtisan = artisanCheck.length > 0;
-    const isVerified = artisanCheck[0]?.isVerified ?? false;
-    const artisanCity =
-        artisanCheck[0]?.city || currentUserRows[0]?.city || null;
-
-    let totalReviews = 0;
-    if (isArtisan) {
-        const [reviewCountRow] = await db
-            .select({ total: count(reviews.id) })
-            .from(reviews)
-            .where(eq(reviews.artisanId, uid));
-        totalReviews = Number(reviewCountRow?.total ?? 0);
-    }
+    const myJobsWhere = or(
+        eq(jobs.assignedArtisanId, uid),
+        eq(jobs.customerId, uid),
+    );
 
     const jobSelection = {
         id: jobs.id,
@@ -454,49 +437,103 @@ export async function getDashboardOffers(idToken: string) {
         reviewRating: reviews.rating,
     };
 
-    const allMyJobs = await db
-        .select(jobSelection)
-        .from(jobs)
-        .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
-        .leftJoin(artisanUser, eq(jobs.assignedArtisanId, artisanUser.id))
-        .leftJoin(
-            assignedArtisanProfile,
-            eq(jobs.assignedArtisanId, assignedArtisanProfile.userId),
-        )
-        .leftJoin(reviews, eq(reviews.jobId, jobs.id))
-        .where(or(eq(jobs.assignedArtisanId, uid), eq(jobs.customerId, uid)))
-        .orderBy(desc(jobs.id));
+    // SQL-level .limit(7) + SQL count() so Neon never sends hundreds of old rows
+    const [currentUserRows, artisanCheck, visibleMyJobs, totalJobsCountRows] =
+        await Promise.all([
+            db
+                .select({
+                    name: users.name,
+                    avatarUrl: users.avatarUrl,
+                    lastSeenAt: users.lastSeenAt,
+                    city: users.city,
+                    suburb: users.suburb,
+                })
+                .from(users)
+                .where(eq(users.id, uid))
+                .limit(1),
+            db
+                .select({
+                    trade: artisanProfiles.trade,
+                    city: artisanProfiles.city,
+                    suburb: artisanProfiles.suburb,
+                    avgRating: artisanProfiles.avgRating,
+                    completedJobs: artisanProfiles.completedJobs,
+                    isBusiness: artisanProfiles.isBusiness,
+                    businessName: artisanProfiles.businessName,
+                    defaultTeamSize: artisanProfiles.defaultTeamSize,
+                    isVerified: artisanProfiles.isVerified,
+                })
+                .from(artisanProfiles)
+                .where(eq(artisanProfiles.userId, uid))
+                .limit(1),
+            db
+                .select(jobSelection)
+                .from(jobs)
+                .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
+                .leftJoin(
+                    artisanUser,
+                    eq(jobs.assignedArtisanId, artisanUser.id),
+                )
+                .leftJoin(
+                    assignedArtisanProfile,
+                    eq(jobs.assignedArtisanId, assignedArtisanProfile.userId),
+                )
+                .leftJoin(reviews, eq(reviews.jobId, jobs.id))
+                .where(myJobsWhere)
+                .orderBy(desc(jobs.id))
+                .limit(MAX_VISIBLE_DASHBOARD_ACTIVITIES),
+            db
+                .select({ total: count(jobs.id) })
+                .from(jobs)
+                .where(myJobsWhere),
+        ]);
 
-    // Keep latest 7 visible; older records remain safely archived in Neon for Admin
-    const visibleMyJobs = allMyJobs.slice(0, MAX_VISIBLE_DASHBOARD_ACTIVITIES);
+    const isArtisan = artisanCheck.length > 0;
+    const isVerified = artisanCheck[0]?.isVerified ?? false;
+    const artisanCity =
+        artisanCheck[0]?.city || currentUserRows[0]?.city || null;
+
+    const totalMyJobsCount = Number(totalJobsCountRows[0]?.total ?? 0);
     const archivedJobsCount = Math.max(
-        allMyJobs.length - MAX_VISIBLE_DASHBOARD_ACTIVITIES,
+        totalMyJobsCount - MAX_VISIBLE_DASHBOARD_ACTIVITIES,
         0,
     );
 
-    let openJobs: typeof allMyJobs = [];
-    let otherOpenJobs: typeof allMyJobs = [];
+    let totalReviews = 0;
+    let openJobs: typeof visibleMyJobs = [];
+    let otherOpenJobs: typeof visibleMyJobs = [];
 
     if (isArtisan) {
-        const allAvailableOpenJobs = await db
-            .select(jobSelection)
-            .from(jobs)
-            .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
-            .leftJoin(artisanUser, eq(jobs.assignedArtisanId, artisanUser.id))
-            .leftJoin(
-                assignedArtisanProfile,
-                eq(jobs.assignedArtisanId, assignedArtisanProfile.userId),
-            )
-            .leftJoin(reviews, eq(reviews.jobId, jobs.id))
-            .where(
-                and(
-                    eq(jobs.status, "open"),
-                    isNull(jobs.assignedArtisanId),
-                    ne(jobs.customerId, uid),
-                ),
-            )
-            .orderBy(desc(jobs.id))
-            .limit(20);
+        const [reviewCountRows, allAvailableOpenJobs] = await Promise.all([
+            db
+                .select({ total: count(reviews.id) })
+                .from(reviews)
+                .where(eq(reviews.artisanId, uid)),
+            db
+                .select(jobSelection)
+                .from(jobs)
+                .innerJoin(customerUser, eq(jobs.customerId, customerUser.id))
+                .leftJoin(
+                    artisanUser,
+                    eq(jobs.assignedArtisanId, artisanUser.id),
+                )
+                .leftJoin(
+                    assignedArtisanProfile,
+                    eq(jobs.assignedArtisanId, assignedArtisanProfile.userId),
+                )
+                .leftJoin(reviews, eq(reviews.jobId, jobs.id))
+                .where(
+                    and(
+                        eq(jobs.status, "open"),
+                        isNull(jobs.assignedArtisanId),
+                        ne(jobs.customerId, uid),
+                    ),
+                )
+                .orderBy(desc(jobs.id))
+                .limit(18),
+        ]);
+
+        totalReviews = Number(reviewCountRows[0]?.total ?? 0);
 
         const cityNeedle = (artisanCity || "").trim().toLowerCase();
         if (cityNeedle) {
@@ -560,6 +597,8 @@ export async function updateOfferStatus(
 ) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
+
+    assertBurstLimit(`offer_status:${uid}`, 8, 60_000);
 
     if (newStatus !== "accepted" && newStatus !== "declined") {
         throw new Error("Invalid job status.");
@@ -642,6 +681,8 @@ export async function claimOpenJob(
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
 
+    assertBurstLimit(`claim_job:${uid}`, 6, 60_000);
+
     const artisan = await db
         .select({
             userId: artisanProfiles.userId,
@@ -710,6 +751,8 @@ export async function requestJobCompletion(idToken: string, jobId: JobId) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
 
+    assertBurstLimit(`complete_req:${uid}`, 6, 60_000);
+
     const updated = await db
         .update(jobs)
         .set({ status: "awaiting_confirmation" })
@@ -753,6 +796,8 @@ export async function confirmJobCompletionAndRate(input: {
 }) {
     const decoded = await adminAuth.verifyIdToken(input.idToken);
     const customerId = decoded.uid;
+
+    assertBurstLimit(`confirm_job:${customerId}`, 6, 60_000);
 
     const cleanComment = sanitizeText(input.comment || "", 2000) || null;
 
@@ -842,6 +887,8 @@ export async function submitJobReview(
     const decoded = await adminAuth.verifyIdToken(idToken);
     const customerId = decoded.uid;
 
+    assertBurstLimit(`review:${customerId}`, 6, 60_000);
+
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
         throw new Error("Rating must be a whole number between 1 and 5 stars.");
     }
@@ -892,6 +939,8 @@ export async function submitJobReview(
 export async function cancelJob(idToken: string, jobId: JobId) {
     const decoded = await adminAuth.verifyIdToken(idToken);
     const uid = decoded.uid;
+
+    assertBurstLimit(`cancel:${uid}`, 6, 60_000);
 
     const [job] = await db
         .select()

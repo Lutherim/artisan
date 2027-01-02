@@ -3,7 +3,7 @@
 import { adminAuth } from "@/lib/firebase-admin";
 import { db } from "@/db";
 import { users, artisanProfiles } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, lt, or } from "drizzle-orm";
 import { ALLOWED_TRADES } from "@/lib/trades";
 import {
     cleanPhone,
@@ -119,13 +119,28 @@ export async function syncUserToNeon(input: SyncUserInput) {
     return { success: true, uid };
 }
 
+/**
+ * Throttled presence update: only writes to PostgreSQL if lastSeenAt is null
+ * or older than 2.5 minutes. (When scaling past thousands of concurrent tabs,
+ * swap this single function to Upstash Redis with a 300s TTL key.)
+ */
 export async function updateUserPresence(idToken: string) {
     try {
         const decoded = await adminAuth.verifyIdToken(idToken);
+        const throttleCutoff = new Date(Date.now() - 150_000);
+
         await db
             .update(users)
             .set({ lastSeenAt: new Date() })
-            .where(eq(users.id, decoded.uid));
+            .where(
+                and(
+                    eq(users.id, decoded.uid),
+                    or(
+                        isNull(users.lastSeenAt),
+                        lt(users.lastSeenAt, throttleCutoff),
+                    ),
+                ),
+            );
         return { success: true };
     } catch {
         return { success: false };

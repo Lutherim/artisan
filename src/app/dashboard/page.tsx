@@ -20,6 +20,7 @@ import UserAvatarWithStatus, {
 import VerifiedBadge from "@/components/VerifiedBadge";
 import LightLoader, { JobCardSkeletonList } from "@/components/LightLoader";
 import RevealOnScroll from "@/components/RevealOnScroll";
+import Toast, { type ToastState } from "@/components/Toast";
 
 interface DashboardJob {
     id: number;
@@ -235,7 +236,7 @@ export default function DashboardPage() {
     const [ready, setReady] = useState(false);
     const [updatingId, setUpdatingId] = useState<number | null>(null);
     const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
-    const [error, setError] = useState<string | null>(null);
+    const [toast, setToast] = useState<ToastState | null>(null);
 
     const [acceptTarget, setAcceptTarget] = useState<AcceptTarget | null>(null);
     const [bringingExtra, setBringingExtra] = useState(false);
@@ -248,6 +249,13 @@ export default function DashboardPage() {
     const [reviewComments, setReviewComments] = useState<
         Record<number, string>
     >({});
+
+    const showToast = useCallback(
+        (type: "success" | "error", message: string) => {
+            setToast({ type, message });
+        },
+        [],
+    );
 
     const loadData = useCallback(async (currentUser: User) => {
         const idToken = await currentUser.getIdToken();
@@ -276,12 +284,19 @@ export default function DashboardPage() {
             }
             try {
                 await loadData(currentUser);
+            } catch (err) {
+                showToast(
+                    "error",
+                    err instanceof Error
+                        ? err.message
+                        : "Could not load dashboard.",
+                );
             } finally {
                 setReady(true);
             }
         });
         return () => unsubscribe();
-    }, [loadData]);
+    }, [loadData, showToast]);
 
     useEffect(() => {
         if (!user) return;
@@ -289,14 +304,15 @@ export default function DashboardPage() {
             if (document.visibilityState === "visible") {
                 loadData(user).catch(() => {});
             }
-        }, 45000);
+        }, 60_000);
         return () => clearInterval(interval);
     }, [user, loadData]);
 
     function openAcceptModal(mode: "open" | "direct", job: DashboardJob) {
         if (!isVerified) {
-            setError(
-                "Your profile is pending verification. Once verified by SkillFinder, you can accept jobs.",
+            showToast(
+                "error",
+                "Your profile is pending verification. Complete your profile to get verified first.",
             );
             return;
         }
@@ -304,24 +320,27 @@ export default function DashboardPage() {
         setBringingExtra(suggestedExtra > 0);
         setExtraCount(suggestedExtra > 0 ? suggestedExtra : 1);
         setCrewNotes("");
-        setError(null);
         setAcceptTarget({ mode, job });
     }
 
-    async function runAndSync(jobId: number, action: () => Promise<void>) {
+    async function runAndSync(
+        jobId: number,
+        action: () => Promise<void>,
+        successMessage: string,
+    ) {
         if (!user) return;
         setUpdatingId(jobId);
-        setError(null);
         try {
             await action();
+            showToast("success", successMessage);
         } catch (err: unknown) {
-            setError(
+            showToast(
+                "error",
                 err instanceof Error
                     ? err.message
                     : "Action could not be completed.",
             );
         } finally {
-            // Refresh only dashboard data—never full page reload
             await loadData(user).catch(() => {});
             setUpdatingId(null);
         }
@@ -337,20 +356,24 @@ export default function DashboardPage() {
         const trimmedNotes = bringingExtra ? crewNotes.trim() : "";
         setAcceptTarget(null);
 
-        await runAndSync(job.id, async () => {
-            const idToken = await user.getIdToken();
-            if (mode === "open") {
-                await claimOpenJob(idToken, job.id, {
-                    additionalPeopleCount,
-                    crewNotes: trimmedNotes,
-                });
-            } else {
-                await updateOfferStatus(idToken, job.id, "accepted", {
-                    additionalPeopleCount,
-                    crewNotes: trimmedNotes,
-                });
-            }
-        });
+        await runAndSync(
+            job.id,
+            async () => {
+                const idToken = await user.getIdToken();
+                if (mode === "open") {
+                    await claimOpenJob(idToken, job.id, {
+                        additionalPeopleCount,
+                        crewNotes: trimmedNotes,
+                    });
+                } else {
+                    await updateOfferStatus(idToken, job.id, "accepted", {
+                        additionalPeopleCount,
+                        crewNotes: trimmedNotes,
+                    });
+                }
+            },
+            "Job accepted! WhatsApp contact is now unlocked.",
+        );
     }
 
     if (!ready) {
@@ -480,7 +503,9 @@ export default function DashboardPage() {
     );
 
     return (
-        <main className="min-h-screen bg-linen text-charcoal py-8 px-4">
+        <main className="min-h-screen bg-linen text-charcoal py-8 px-4 pb-20">
+            <Toast toast={toast} onClose={() => setToast(null)} />
+
             <div className="max-w-4xl mx-auto space-y-6">
                 <div className="flex flex-wrap items-end justify-between gap-4">
                     <div>
@@ -497,7 +522,7 @@ export default function DashboardPage() {
                     {!isArtisan && (
                         <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
                             <Link
-                                href="/#artisans"
+                                href="/?view=pros#feed"
                                 className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl border border-olive/25 bg-white hover:bg-sage/40 text-olive text-xs font-semibold transition"
                             >
                                 Browse Verified Pros
@@ -533,9 +558,12 @@ export default function DashboardPage() {
                                     (isVerified ? (
                                         <VerifiedBadge />
                                     ) : (
-                                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800">
-                                            Pending Verification
-                                        </span>
+                                        <Link
+                                            href="/profile"
+                                            className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100"
+                                        >
+                                            Pending Verification →
+                                        </Link>
                                     ))}
                             </div>
                             <p className="text-xs text-charcoal/65 mt-0.5">
@@ -582,12 +610,6 @@ export default function DashboardPage() {
                         {archivedCount === 1 ? "record is" : "records are"}{" "}
                         safely archived in SkillFinder&apos;s background
                         history.
-                    </div>
-                )}
-
-                {error && (
-                    <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3">
-                        {error}
                     </div>
                 )}
 
@@ -752,6 +774,7 @@ export default function DashboardPage() {
                                                                                 "declined",
                                                                             );
                                                                         },
+                                                                        "Offer declined.",
                                                                     )
                                                                 }
                                                                 className="flex-1 sm:flex-initial min-h-[44px] px-4 rounded-xl border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold transition"
@@ -811,6 +834,7 @@ export default function DashboardPage() {
                                                                                 job.id,
                                                                             );
                                                                         },
+                                                                        "Customer notified to verify completed work!",
                                                                     )
                                                                 }
                                                                 className="flex-1 sm:flex-initial min-h-[44px] px-4 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition disabled:opacity-50"
@@ -875,6 +899,7 @@ export default function DashboardPage() {
                                                                                     job.id,
                                                                                 );
                                                                             },
+                                                                            "Job cancelled.",
                                                                         );
                                                                     }}
                                                                     className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold"
@@ -904,7 +929,7 @@ export default function DashboardPage() {
                         </section>
                     </div>
                 ) : (
-                    /* CUSTOMER VIEW (Max 7 Latest Activities + Completion Timestamps) */
+                    /* CUSTOMER VIEW */
                     <section className="space-y-4 pt-1">
                         {sentOffers.length === 0 ? (
                             <div className="bg-white border border-olive/15 rounded-2xl p-8 text-center space-y-3">
@@ -913,7 +938,7 @@ export default function DashboardPage() {
                                     offers yet.
                                 </p>
                                 <Link
-                                    href="/"
+                                    href="/?view=pros#feed"
                                     className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-olive text-white text-xs font-semibold"
                                 >
                                     Browse Verified Artisans &amp; Businesses
@@ -1142,6 +1167,7 @@ export default function DashboardPage() {
                                                                             },
                                                                         );
                                                                     },
+                                                                    "Job confirmed completed and rating saved!",
                                                                 )
                                                             }
                                                             className="min-h-[44px] px-4 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition disabled:opacity-50"
@@ -1170,6 +1196,7 @@ export default function DashboardPage() {
                                                                             },
                                                                         );
                                                                     },
+                                                                    "Job confirmed completed!",
                                                                 )
                                                             }
                                                             className="min-h-[44px] px-3.5 rounded-xl border border-olive/25 bg-white hover:bg-sage/30 text-charcoal text-xs font-medium transition disabled:opacity-50"
@@ -1207,6 +1234,7 @@ export default function DashboardPage() {
                                                                                 "",
                                                                         );
                                                                     },
+                                                                    "Thanks! Your rating has been submitted.",
                                                                 )
                                                             }
                                                             className="min-h-[40px] px-4 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold"
@@ -1253,6 +1281,7 @@ export default function DashboardPage() {
                                                                                 job.id,
                                                                             );
                                                                         },
+                                                                        "Job cancelled.",
                                                                     );
                                                                 }}
                                                                 className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold"

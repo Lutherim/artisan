@@ -22,19 +22,14 @@ import { STANDARD_TRADES, SMALL_JOB_CATEGORIES } from "@/lib/trades";
 import ImageWithFallback from "@/components/ImageWithFallback";
 import LoadingButton from "@/components/LoadingButton";
 import LightLoader, { JobCardSkeletonList } from "@/components/LightLoader";
-import RevealOnScroll from "@/components/RevealOnScroll";
 import VerifiedBadge from "@/components/VerifiedBadge";
 import SALocationFields from "@/components/SALocationFields";
+import BeforeAfterGallery, {
+    type GalleryPortfolioItem,
+} from "@/components/BeforeAfterGallery";
+import VerificationGuide from "@/components/VerificationGuide";
+import Toast, { type ToastState } from "@/components/Toast";
 import { getTradeCoverPlaceholder } from "@/lib/placeholders";
-
-interface PortfolioItem {
-    id: string | number;
-    title: string;
-    description: string | null;
-    beforeImageUrl: string | null;
-    afterImageUrl: string | null;
-    videoUrl: string | null;
-}
 
 export default function ProfilePage() {
     const router = useRouter();
@@ -65,7 +60,7 @@ export default function ProfilePage() {
     const [coverPreview, setCoverPreview] = useState<string | null>(null);
     const [stats, setStats] = useState({ avgRating: 0, completedJobs: 0 });
 
-    const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
+    const [portfolio, setPortfolio] = useState<GalleryPortfolioItem[]>([]);
     const [workTitle, setWorkTitle] = useState("");
     const [workDesc, setWorkDesc] = useState("");
     const [beforeFile, setBeforeFile] = useState<File | null>(null);
@@ -74,8 +69,14 @@ export default function ProfilePage() {
 
     const [savingProfile, setSavingProfile] = useState(false);
     const [savingWork, setSavingWork] = useState(false);
-    const [message, setMessage] = useState<string | null>(null);
-    const [error, setError] = useState<string | null>(null);
+    const [toast, setToast] = useState<ToastState | null>(null);
+
+    const showToast = useCallback(
+        (type: "success" | "error", message: string) => {
+            setToast({ type, message });
+        },
+        [],
+    );
 
     const loadProfile = useCallback(async (currentUser: User) => {
         const token = await currentUser.getIdToken();
@@ -136,7 +137,8 @@ export default function ProfilePage() {
             try {
                 await loadProfile(currentUser);
             } catch (err: unknown) {
-                setError(
+                showToast(
+                    "error",
                     err instanceof Error
                         ? err.message
                         : "Could not load profile.",
@@ -146,7 +148,7 @@ export default function ProfilePage() {
             }
         });
         return () => unsubscribe();
-    }, [loadProfile]);
+    }, [loadProfile, showToast]);
 
     function toggleExtraTrade(skill: string) {
         if (skill === trade) return;
@@ -163,14 +165,13 @@ export default function ProfilePage() {
         file: File | null,
         setter: (f: File | null) => void,
     ) {
-        setError(null);
         if (!file) {
             setter(null);
             return;
         }
         const errMsg = validateMediaFile(file, "imageOnly", 20);
         if (errMsg) {
-            setError(errMsg);
+            showToast("error", errMsg);
             setter(null);
             return;
         }
@@ -180,26 +181,25 @@ export default function ProfilePage() {
     async function handleSaveProfile(e: React.FormEvent) {
         e.preventDefault();
         if (!user) return;
-        setError(null);
-        setMessage(null);
 
         if (!REGEX.name.test(name.trim())) {
-            setError("Please enter a valid full name.");
+            showToast("error", "Please enter a valid full name.");
             return;
         }
         if (isArtisan && isBusiness && businessName.trim().length < 2) {
-            setError("Please enter your business name.");
+            showToast("error", "Please enter your business name.");
             return;
         }
         if (phone && !REGEX.saPhone.test(cleanPhone(phone))) {
-            setError(
+            showToast(
+                "error",
                 "Enter a valid South African phone number (e.g. 072 123 4567).",
             );
             return;
         }
         const locErr = validateSALocation(city, suburb);
         if (locErr) {
-            setError(locErr);
+            showToast("error", locErr);
             return;
         }
 
@@ -255,12 +255,12 @@ export default function ProfilePage() {
             });
             localStorage.setItem("skillfinder_user_city", city.trim());
 
-            // Targeted refresh without reloading the whole browser page
             await loadProfile(user);
             router.refresh();
-            setMessage("Profile saved and updated!");
+            showToast("success", "Profile saved and updated!");
         } catch (err: unknown) {
-            setError(
+            showToast(
+                "error",
                 err instanceof Error ? err.message : "Failed to save profile.",
             );
             await loadProfile(user).catch(() => {});
@@ -272,20 +272,21 @@ export default function ProfilePage() {
     async function handleAddWork(e: React.FormEvent) {
         e.preventDefault();
         if (!user) return;
-        setError(null);
-        setMessage(null);
 
         if (!workTitle.trim()) {
-            setError("Please enter a title for your project.");
+            showToast("error", "Please enter a title for your project.");
             return;
         }
         if (!beforeFile && !afterFile && !videoFile) {
-            setError("Upload a Before photo, After photo, or short video.");
+            showToast(
+                "error",
+                "Upload a Before photo, After photo, or short video.",
+            );
             return;
         }
         const vidErr = validateMediaFile(videoFile, "imageOrVideo", 20);
         if (vidErr) {
-            setError(vidErr);
+            showToast("error", vidErr);
             return;
         }
 
@@ -314,9 +315,13 @@ export default function ProfilePage() {
             setVideoFile(null);
             await loadProfile(user);
             router.refresh();
-            setMessage("Before & After project added to your showcase!");
+            showToast(
+                "success",
+                "Before & After project added to your showcase!",
+            );
         } catch (err: unknown) {
-            setError(
+            showToast(
+                "error",
                 err instanceof Error
                     ? err.message
                     : "Could not upload project.",
@@ -329,14 +334,15 @@ export default function ProfilePage() {
 
     async function handleDeleteWork(itemId: string | number) {
         if (!user) return;
-        setError(null);
         try {
             const token = await user.getIdToken();
             await deletePortfolioItem(token, itemId as never);
             await loadProfile(user);
             router.refresh();
+            showToast("success", "Project removed from showcase.");
         } catch (err: unknown) {
-            setError(
+            showToast(
+                "error",
                 err instanceof Error ? err.message : "Could not delete item.",
             );
             await loadProfile(user).catch(() => {});
@@ -378,7 +384,9 @@ export default function ProfilePage() {
             : name || "Your Name";
 
     return (
-        <main className="min-h-screen bg-linen text-charcoal py-8 px-4">
+        <main className="min-h-screen bg-linen text-charcoal py-8 px-4 pb-20">
+            <Toast toast={toast} onClose={() => setToast(null)} />
+
             <div className="max-w-3xl mx-auto space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
@@ -411,34 +419,8 @@ export default function ProfilePage() {
                     )}
                 </div>
 
-                {/* Verification Status Banner for Artisans & Businesses */}
-                {isArtisan && !isVerified && (
-                    <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 space-y-1.5">
-                        <p className="text-xs font-bold uppercase tracking-wider text-amber-900">
-                            Account Pending Verification
-                        </p>
-                        <p className="text-xs text-amber-900/85 leading-relaxed">
-                            Complete your profile, select all trades you offer,
-                            and upload at least 2 real before-and-after project
-                            photos below. Once SkillFinder verifies your ID
-                            {isBusiness ? " & CIPC registration" : ""}, your{" "}
-                            <strong>Verified Badge</strong> will go live and
-                            customers will see your profile on the public feed.
-                        </p>
-                    </div>
-                )}
-
-                {error && (
-                    <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3">
-                        {error}
-                    </div>
-                )}
-
-                {message && (
-                    <div className="bg-sage/70 border border-olive/25 text-olive text-sm rounded-xl px-4 py-3">
-                        {message}
-                    </div>
-                )}
+                {/* Compact 4-Step Verification Guide for Unverified Pros */}
+                {isArtisan && !isVerified && <VerificationGuide compact />}
 
                 <form
                     onSubmit={handleSaveProfile}
@@ -732,7 +714,6 @@ export default function ProfilePage() {
                                     </select>
                                 </div>
 
-                                {/* Additional Trades / Multi-Skill Selector */}
                                 <div className="rounded-xl border border-olive/15 bg-linen/50 p-4 space-y-2.5">
                                     <div>
                                         <p className="text-xs font-semibold text-charcoal">
@@ -741,9 +722,7 @@ export default function ProfilePage() {
                                         </p>
                                         <p className="text-[11px] text-charcoal/65">
                                             Select up to 8 extra skills (e.g.
-                                            Carpentry + Painting + Small Fixes)
-                                            so customers find you for every job
-                                            you can handle.
+                                            Carpentry + Painting + Small Fixes).
                                         </p>
                                     </div>
 
@@ -870,7 +849,8 @@ export default function ProfilePage() {
                                 </h2>
                                 <p className="text-xs text-charcoal/70 mt-0.5">
                                     Upload real before/after photos or a short
-                                    video (max 20MB).
+                                    video (max 20MB). Tap any photo to preview
+                                    full-screen.
                                 </p>
                             </div>
                             <span className="text-xs font-semibold text-olive bg-sage px-2.5 py-1 rounded-full shrink-0">
@@ -976,81 +956,11 @@ export default function ProfilePage() {
                             </LoadingButton>
                         </form>
 
-                        {portfolio.length > 0 && (
-                            <div className="space-y-4">
-                                {portfolio.map((item) => (
-                                    <RevealOnScroll key={item.id}>
-                                        <div className="bg-white border border-olive/15 rounded-2xl p-5 shadow-sm space-y-3">
-                                            <div className="flex items-start justify-between gap-3">
-                                                <div>
-                                                    <h3 className="font-serif font-semibold text-base">
-                                                        {item.title}
-                                                    </h3>
-                                                    {item.description && (
-                                                        <p className="text-xs text-charcoal/70 mt-0.5">
-                                                            {item.description}
-                                                        </p>
-                                                    )}
-                                                </div>
-                                                <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                        handleDeleteWork(
-                                                            item.id,
-                                                        )
-                                                    }
-                                                    className="text-xs text-red-600 hover:underline font-medium shrink-0"
-                                                >
-                                                    Remove
-                                                </button>
-                                            </div>
-
-                                            {(item.beforeImageUrl ||
-                                                item.afterImageUrl) && (
-                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                                    {item.beforeImageUrl && (
-                                                        <div className="space-y-1">
-                                                            <span className="inline-block text-[11px] font-semibold uppercase tracking-wider bg-linen text-charcoal/75 px-2.5 py-0.5 rounded-full">
-                                                                Before
-                                                            </span>
-                                                            <img
-                                                                src={
-                                                                    item.beforeImageUrl
-                                                                }
-                                                                alt={`${item.title} before`}
-                                                                className="w-full h-52 object-cover rounded-xl border border-olive/15"
-                                                            />
-                                                        </div>
-                                                    )}
-                                                    {item.afterImageUrl && (
-                                                        <div className="space-y-1">
-                                                            <span className="inline-block text-[11px] font-semibold uppercase tracking-wider bg-sage text-olive px-2.5 py-0.5 rounded-full">
-                                                                After
-                                                            </span>
-                                                            <img
-                                                                src={
-                                                                    item.afterImageUrl
-                                                                }
-                                                                alt={`${item.title} after`}
-                                                                className="w-full h-52 object-cover rounded-xl border border-olive/15"
-                                                            />
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
-
-                                            {item.videoUrl && (
-                                                <video
-                                                    src={item.videoUrl}
-                                                    controls
-                                                    className="w-full max-h-72 rounded-xl border border-olive/15 bg-charcoal/5"
-                                                />
-                                            )}
-                                        </div>
-                                    </RevealOnScroll>
-                                ))}
-                            </div>
-                        )}
+                        <BeforeAfterGallery
+                            items={portfolio}
+                            emptyText="No before & after projects uploaded yet. Add at least 2 projects to strengthen your verification."
+                            onDelete={handleDeleteWork}
+                        />
                     </section>
                 )}
             </div>

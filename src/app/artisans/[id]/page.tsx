@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { db } from "@/db";
+import { db, withDbRetry } from "@/db";
 import { users, artisanProfiles, portfolioItems } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import SendOfferModal from "@/components/SendOfferModal";
@@ -11,44 +11,46 @@ import UserAvatarWithStatus, {
     OnlineStatusPill,
 } from "@/components/UserAvatarWithStatus";
 import VerifiedBadge from "@/components/VerifiedBadge";
-import RevealOnScroll from "@/components/RevealOnScroll";
+import BeforeAfterGallery from "@/components/BeforeAfterGallery";
 import { parseAdditionalTrades } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
 const SITE_URL =
-    process.env.NEXT_PUBLIC_SITE_URL || "https://artisanfind.vercel.app";
+    process.env.NEXT_PUBLIC_SITE_URL || "https://artisansreal.vercel.app";
 
 interface ArtisanPageProps {
     params: Promise<{ id: string }>;
 }
 
 async function getArtisanById(id: string) {
-    const rows = await db
-        .select({
-            id: users.id,
-            name: users.name,
-            avatarUrl: users.avatarUrl,
-            lastSeenAt: users.lastSeenAt,
-            trade: artisanProfiles.trade,
-            additionalTrades: artisanProfiles.additionalTrades,
-            bio: artisanProfiles.bio,
-            qualifications: artisanProfiles.qualifications,
-            coverImageUrl: artisanProfiles.coverImageUrl,
-            city: artisanProfiles.city,
-            suburb: artisanProfiles.suburb,
-            avgRating: artisanProfiles.avgRating,
-            completedJobs: artisanProfiles.completedJobs,
-            isBusiness: artisanProfiles.isBusiness,
-            businessName: artisanProfiles.businessName,
-            registrationNumber: artisanProfiles.registrationNumber,
-            defaultTeamSize: artisanProfiles.defaultTeamSize,
-            isVerified: artisanProfiles.isVerified,
-        })
-        .from(artisanProfiles)
-        .innerJoin(users, eq(artisanProfiles.userId, users.id))
-        .where(eq(artisanProfiles.userId, id))
-        .limit(1);
+    const rows = await withDbRetry(() =>
+        db
+            .select({
+                id: users.id,
+                name: users.name,
+                avatarUrl: users.avatarUrl,
+                lastSeenAt: users.lastSeenAt,
+                trade: artisanProfiles.trade,
+                additionalTrades: artisanProfiles.additionalTrades,
+                bio: artisanProfiles.bio,
+                qualifications: artisanProfiles.qualifications,
+                coverImageUrl: artisanProfiles.coverImageUrl,
+                city: artisanProfiles.city,
+                suburb: artisanProfiles.suburb,
+                avgRating: artisanProfiles.avgRating,
+                completedJobs: artisanProfiles.completedJobs,
+                isBusiness: artisanProfiles.isBusiness,
+                businessName: artisanProfiles.businessName,
+                registrationNumber: artisanProfiles.registrationNumber,
+                defaultTeamSize: artisanProfiles.defaultTeamSize,
+                isVerified: artisanProfiles.isVerified,
+            })
+            .from(artisanProfiles)
+            .innerJoin(users, eq(artisanProfiles.userId, users.id))
+            .where(eq(artisanProfiles.userId, id))
+            .limit(1),
+    );
 
     return rows[0] ?? null;
 }
@@ -98,18 +100,20 @@ export default async function ArtisanShowcasePage({
 
     const [artisan, portfolio] = await Promise.all([
         getArtisanById(id),
-        db
-            .select({
-                id: portfolioItems.id,
-                title: portfolioItems.title,
-                description: portfolioItems.description,
-                beforeImageUrl: portfolioItems.beforeImageUrl,
-                afterImageUrl: portfolioItems.afterImageUrl,
-                videoUrl: portfolioItems.videoUrl,
-            })
-            .from(portfolioItems)
-            .where(eq(portfolioItems.artisanId, id))
-            .orderBy(desc(portfolioItems.id)),
+        withDbRetry(() =>
+            db
+                .select({
+                    id: portfolioItems.id,
+                    title: portfolioItems.title,
+                    description: portfolioItems.description,
+                    beforeImageUrl: portfolioItems.beforeImageUrl,
+                    afterImageUrl: portfolioItems.afterImageUrl,
+                    videoUrl: portfolioItems.videoUrl,
+                })
+                .from(portfolioItems)
+                .where(eq(portfolioItems.artisanId, id))
+                .orderBy(desc(portfolioItems.id)),
+        ),
     ]);
 
     if (!artisan) notFound();
@@ -125,10 +129,10 @@ export default async function ArtisanShowcasePage({
         <main className="min-h-screen bg-linen text-charcoal pb-16">
             <div className="max-w-4xl mx-auto px-4 pt-6 pb-3">
                 <Link
-                    href="/"
+                    href="/?view=pros#feed"
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-olive hover:underline"
                 >
-                    ← Back to Artisans
+                    ← Back to Verified Pros
                 </Link>
             </div>
 
@@ -204,7 +208,6 @@ export default async function ArtisanShowcasePage({
                             </div>
                         </div>
 
-                        {/* Additional Trades List */}
                         {extraTrades.length > 0 && (
                             <div className="mt-5 flex flex-wrap items-center gap-1.5">
                                 <span className="text-xs font-semibold text-charcoal/70 mr-1">
@@ -322,85 +325,27 @@ export default async function ArtisanShowcasePage({
                 </div>
             </section>
 
+            {/* Tap-to-Zoom Before & After Gallery */}
             <section className="max-w-4xl mx-auto px-4 mt-10 space-y-5">
-                <div className="flex items-center justify-between gap-2">
-                    <h2 className="font-serif text-xl sm:text-2xl font-bold">
-                        Before &amp; After Work Gallery
-                    </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h2 className="font-serif text-xl sm:text-2xl font-bold">
+                            Before &amp; After Work Gallery
+                        </h2>
+                        <p className="text-xs text-charcoal/65 mt-0.5">
+                            Tap any photo to inspect full-screen details.
+                        </p>
+                    </div>
                     <span className="text-xs font-semibold text-olive bg-sage px-2.5 py-1 rounded-full shrink-0">
                         {portfolio.length}{" "}
                         {portfolio.length === 1 ? "project" : "projects"}
                     </span>
                 </div>
 
-                {portfolio.length === 0 ? (
-                    <div className="bg-white border border-olive/15 rounded-2xl p-8 text-center text-sm text-charcoal/65">
-                        {displayName} hasn&apos;t uploaded any before &amp;
-                        after projects yet.
-                    </div>
-                ) : (
-                    <div className="space-y-6">
-                        {portfolio.map((item, idx) => (
-                            <RevealOnScroll
-                                key={item.id}
-                                delayMs={Math.min(idx * 70, 210)}
-                            >
-                                <div className="bg-white border border-olive/15 rounded-2xl p-5 sm:p-6 shadow-sm space-y-4">
-                                    <div>
-                                        <h3 className="font-serif text-lg font-bold">
-                                            {item.title}
-                                        </h3>
-                                        {item.description && (
-                                            <p className="text-sm text-charcoal/75 mt-1">
-                                                {item.description}
-                                            </p>
-                                        )}
-                                    </div>
-
-                                    {(item.beforeImageUrl ||
-                                        item.afterImageUrl) && (
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                            {item.beforeImageUrl && (
-                                                <div className="space-y-1.5">
-                                                    <span className="inline-block text-[11px] font-semibold uppercase tracking-wider bg-linen text-charcoal/75 px-2.5 py-0.5 rounded-full">
-                                                        Before
-                                                    </span>
-                                                    <img
-                                                        src={
-                                                            item.beforeImageUrl
-                                                        }
-                                                        alt={`${item.title} before`}
-                                                        className="h-56 sm:h-60 w-full object-cover rounded-xl border border-olive/15"
-                                                    />
-                                                </div>
-                                            )}
-                                            {item.afterImageUrl && (
-                                                <div className="space-y-1.5">
-                                                    <span className="inline-block text-[11px] font-semibold uppercase tracking-wider bg-sage text-olive px-2.5 py-0.5 rounded-full">
-                                                        After
-                                                    </span>
-                                                    <img
-                                                        src={item.afterImageUrl}
-                                                        alt={`${item.title} after`}
-                                                        className="h-56 sm:h-60 w-full object-cover rounded-xl border border-olive/15"
-                                                    />
-                                                </div>
-                                            )}
-                                        </div>
-                                    )}
-
-                                    {item.videoUrl && (
-                                        <video
-                                            src={item.videoUrl}
-                                            controls
-                                            className="w-full max-h-80 rounded-xl border border-olive/15 bg-charcoal/5"
-                                        />
-                                    )}
-                                </div>
-                            </RevealOnScroll>
-                        ))}
-                    </div>
-                )}
+                <BeforeAfterGallery
+                    items={portfolio}
+                    emptyText={`${displayName} hasn't uploaded any before & after projects yet.`}
+                />
             </section>
         </main>
     );

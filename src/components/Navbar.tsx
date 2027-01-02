@@ -17,6 +17,7 @@ export default function Navbar() {
     const [businessName, setBusinessName] = useState<string | null>(null);
     const [isArtisan, setIsArtisan] = useState(false);
     const [isBusiness, setIsBusiness] = useState(false);
+    const [isAdmin, setIsAdmin] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
 
     useEffect(() => {
@@ -33,6 +34,7 @@ export default function Navbar() {
 
                     setIsArtisan(role.isArtisan);
                     setIsBusiness(Boolean(role.isBusiness));
+                    setIsAdmin(Boolean(role.isAdmin));
                     setBusinessName(role.businessName || null);
                     if (role.name) setUserName(role.name);
 
@@ -53,6 +55,7 @@ export default function Navbar() {
                 } catch {
                     setIsArtisan(false);
                     setIsBusiness(false);
+                    setIsAdmin(false);
                     setBusinessName(null);
                 }
             } else {
@@ -60,11 +63,13 @@ export default function Navbar() {
                 setBusinessName(null);
                 setIsArtisan(false);
                 setIsBusiness(false);
+                setIsAdmin(false);
             }
         });
         return () => unsubscribe();
     }, []);
 
+    // Throttled 3-minute presence heartbeat while tab is visible
     useEffect(() => {
         if (!user) return;
         const beat = async () => {
@@ -76,7 +81,7 @@ export default function Navbar() {
                 // Ignore transient errors
             }
         };
-        const interval = setInterval(beat, 120_000);
+        const interval = setInterval(beat, 180_000);
         return () => clearInterval(interval);
     }, [user]);
 
@@ -109,7 +114,7 @@ export default function Navbar() {
                     {user && displayLabel && (
                         <Link
                             href="/profile"
-                            className="hidden lg:inline-flex items-center gap-1.5 text-xs font-medium text-olive bg-sage/80 hover:bg-sage px-3 py-1 rounded-full transition max-w-[230px] truncate"
+                            className="hidden lg:inline-flex items-center gap-1.5 text-xs font-medium text-olive bg-sage/80 hover:bg-sage px-3 py-1 rounded-full transition max-w-[220px] truncate"
                         >
                             <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
                             <span className="truncate">
@@ -119,13 +124,19 @@ export default function Navbar() {
                     )}
                 </div>
 
-                {/* Desktop Nav (Contact Us removed from header; kept in Footer) */}
-                <nav className="hidden md:flex items-center gap-1.5 text-sm font-medium">
+                {/* Desktop Nav */}
+                <nav className="hidden md:flex items-center gap-1 text-sm font-medium">
                     <Link
-                        href="/#artisans"
+                        href="/?view=pros#feed"
                         className={navLinkCls(pathname === "/")}
                     >
-                        Artisans
+                        Find a Pro
+                    </Link>
+                    <Link href="/?view=jobs#feed" className={navLinkCls(false)}>
+                        Open Jobs
+                    </Link>
+                    <Link href="/#get-verified" className={navLinkCls(false)}>
+                        Get Verified
                     </Link>
                     <Link
                         href="/#about"
@@ -157,12 +168,23 @@ export default function Navbar() {
                             >
                                 Profile
                             </Link>
+                            {isAdmin && (
+                                <Link
+                                    href="/admin"
+                                    className={navLinkCls(
+                                        pathname === "/admin",
+                                    )}
+                                >
+                                    Admin
+                                </Link>
+                            )}
                         </>
                     )}
 
-                    <div className="pl-2">
+                    <div className="pl-1.5">
                         {user ? (
                             <button
+                                type="button"
                                 onClick={handleSignOut}
                                 className="px-3.5 py-2 rounded-lg border border-olive/25 text-charcoal hover:bg-olive hover:text-white hover:border-olive transition text-xs font-semibold"
                             >
@@ -193,7 +215,7 @@ export default function Navbar() {
                     <button
                         type="button"
                         onClick={() => setMenuOpen(!menuOpen)}
-                        className="p-2 rounded-lg border border-olive/20 text-charcoal hover:bg-sage/60 transition"
+                        className="p-2 rounded-lg border border-olive/20 text-charcoal hover:bg-sage/60 transition min-h-[40px] min-w-[40px] flex items-center justify-center"
                         aria-label="Toggle Menu"
                     >
                         {menuOpen ? "✕" : "☰"}
@@ -203,7 +225,7 @@ export default function Navbar() {
 
             {/* Mobile Dropdown */}
             {menuOpen && (
-                <div className="md:hidden bg-white border-b border-olive/15 px-4 py-4 space-y-1.5 text-sm font-medium">
+                <div className="md:hidden bg-white border-b border-olive/15 px-4 py-4 space-y-1.5 text-sm font-medium shadow-md">
                     {user && displayLabel && (
                         <p className="text-xs font-semibold text-olive pb-2 mb-1 border-b border-olive/10 flex items-center gap-1.5">
                             <span className="w-2 h-2 rounded-full bg-emerald-500" />
@@ -218,16 +240,30 @@ export default function Navbar() {
                         </p>
                     )}
                     <Link
-                        href="/#artisans"
+                        href="/?view=pros#feed"
                         onClick={() => setMenuOpen(false)}
-                        className="block px-3 py-2 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
+                        className="block px-3 py-2.5 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
                     >
-                        Browse Artisans
+                        Find a Verified Pro
+                    </Link>
+                    <Link
+                        href="/?view=jobs#feed"
+                        onClick={() => setMenuOpen(false)}
+                        className="block px-3 py-2.5 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
+                    >
+                        Open Customer Jobs
+                    </Link>
+                    <Link
+                        href="/#get-verified"
+                        onClick={() => setMenuOpen(false)}
+                        className="block px-3 py-2.5 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
+                    >
+                        How to Get Verified
                     </Link>
                     <Link
                         href="/#about"
                         onClick={() => setMenuOpen(false)}
-                        className="block px-3 py-2 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
+                        className="block px-3 py-2.5 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
                     >
                         About Us
                     </Link>
@@ -235,7 +271,7 @@ export default function Navbar() {
                         <Link
                             href="/post-job"
                             onClick={() => setMenuOpen(false)}
-                            className="block px-3 py-2 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
+                            className="block px-3 py-2.5 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
                         >
                             Post a Job
                         </Link>
@@ -245,24 +281,34 @@ export default function Navbar() {
                             <Link
                                 href="/dashboard"
                                 onClick={() => setMenuOpen(false)}
-                                className="block px-3 py-2 rounded-lg text-olive font-semibold hover:bg-sage/60 transition"
+                                className="block px-3 py-2.5 rounded-lg text-olive font-semibold hover:bg-sage/60 transition"
                             >
                                 {dashboardLabel}
                             </Link>
                             <Link
                                 href="/profile"
                                 onClick={() => setMenuOpen(false)}
-                                className="block px-3 py-2 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
+                                className="block px-3 py-2.5 rounded-lg text-charcoal/85 hover:bg-sage/60 hover:text-olive transition"
                             >
                                 My Profile
                             </Link>
+                            {isAdmin && (
+                                <Link
+                                    href="/admin"
+                                    onClick={() => setMenuOpen(false)}
+                                    className="block px-3 py-2.5 rounded-lg text-[#9A631E] font-semibold hover:bg-sage/60 transition"
+                                >
+                                    Admin Dashboard
+                                </Link>
+                            )}
                         </>
                     )}
                     <div className="pt-2 border-t border-olive/10">
                         {user ? (
                             <button
+                                type="button"
                                 onClick={handleSignOut}
-                                className="w-full py-2.5 rounded-lg border border-olive/25 text-charcoal hover:bg-sage/50 transition text-xs font-semibold"
+                                className="w-full min-h-[44px] py-2.5 rounded-xl border border-olive/25 text-charcoal hover:bg-sage/50 transition text-xs font-semibold"
                             >
                                 Sign Out
                             </button>
@@ -270,9 +316,9 @@ export default function Navbar() {
                             <Link
                                 href="/login"
                                 onClick={() => setMenuOpen(false)}
-                                className="block text-center w-full py-2.5 rounded-lg bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
+                                className="flex items-center justify-center min-h-[44px] w-full py-2.5 rounded-xl bg-olive hover:bg-olive-dark text-white text-xs font-semibold transition"
                             >
-                                Sign In
+                                Sign In / Create Account
                             </Link>
                         )}
                     </div>
