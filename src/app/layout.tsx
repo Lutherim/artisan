@@ -4,8 +4,29 @@ import "./globals.css";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 
-const SITE_URL =
-    process.env.NEXT_PUBLIC_SITE_URL || "https://artisanfind.vercel.app";
+const FALLBACK_SITE_URL = "https://artisansreal.vercel.app";
+
+function getSafeSiteUrl(): string {
+    const raw = (
+        process.env.NEXT_PUBLIC_SITE_URL ||
+        process.env.NEXT_PUBLIC_APP_URL ||
+        FALLBACK_SITE_URL
+    )
+        .trim()
+        .replace(/^["']|["']$/g, "");
+
+    if (!raw) return FALLBACK_SITE_URL;
+
+    const withProtocol = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+
+    try {
+        return new URL(withProtocol).origin;
+    } catch {
+        return FALLBACK_SITE_URL;
+    }
+}
+
+const SITE_URL = getSafeSiteUrl();
 
 const lora = Lora({
     subsets: ["latin"],
